@@ -390,7 +390,13 @@ internal class VoiceCallSession(
             // The ticket rides the subprotocol header, never the query: queries land in access logs.
             protocols = listOf(CallFrames.SUBPROTOCOL, ticket.ticket)
         } else {
-            url = CallUrls.direct(config.wsHost, config.webcallAgentId?.takeIf { it.isNotEmpty() } ?: config.agentId)
+            // No host for the direct socket on an install: the call does not open — never on Graine's own host.
+            url = CallUrls.direct(config.wsHost, config.baseUrl, config.webcallAgentId?.takeIf { it.isNotEmpty() } ?: config.agentId)
+                ?: run {
+                    CallLog.error(CallUrls.NO_SOCKET_HOST)
+                    failBeforeOpen(CallUrls.NO_SOCKET_HOST)
+                    return
+                }
             protocols = emptyList()
         }
         // The variables on the direct socket's URL only: the gateway builds the call's context from the

@@ -171,8 +171,9 @@ class NativeCallVectorsTest {
             CallFrames.actionResult("a3", ActionResult.ok("Done", mapOf("ref" to "R1"))))
 
         assertEquals("{wsHost}/chat/v1/{agentId}?webcall=1", f["directUrl"])
-        assertEquals("wss://ws.graine.ai/chat/v1/agent%201?webcall=1", CallUrls.direct(null, "agent 1"))
-        assertEquals("wss://ws.graine.ai/chat/v1/a?webcall=1", CallUrls.direct("wss://ws.graine.ai/", "a"))
+        // On Graine's own platform, as always; an install never gets this default (OwnInstallTest).
+        assertEquals("wss://ws.graine.ai/chat/v1/agent%201?webcall=1", CallUrls.direct(null, "https://www.graine.ai", "agent 1"))
+        assertEquals("wss://ws.graine.ai/chat/v1/a?webcall=1", CallUrls.direct("wss://ws.graine.ai/", "https://www.graine.ai", "a"))
     }
 
     @Test fun theContextTokenRidesWhicheverUrlWasChosen() {

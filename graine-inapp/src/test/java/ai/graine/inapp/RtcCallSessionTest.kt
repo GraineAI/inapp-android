@@ -1261,6 +1261,36 @@ class RtcCallSessionTest {
         assertFalse("the call ended or moved", log.any { it.startsWith("ended") || it.startsWith("fallback") })
     }
 
+    /** A rejoin may take the audio-ready frame with it — written just before the server's close and never read — and the
+     *  agent's greeting waits for it: told again while unheard. */
+    @Test fun aRejoinedChannelIsToldTheAudioIsReadyAgainWhileTheAgentIsUnheard() {
+        val s = live()
+        val first = controlSockets.last()
+        first.deliver("{\"type\":\"control_ready\",\"session_id\":\"${s.sessionId}\"}"); pump()
+        peer.listener!!.onPlayoutStarted(); pump()
+        assertEquals(1, first.sent.count { it == RtcMint.AUDIO_READY })
+        first.listener!!.onClosed(1008, "too many control frames"); pump()
+        sched.advance(RtcControl.REOPEN_AFTER_MS); pump()
+        assertEquals("opened again", 2, controlSockets.size)
+        val second = controlSockets.last()
+        second.deliver("{\"type\":\"control_ready\",\"session_id\":\"${s.sessionId}\"}"); pump()
+        assertEquals("said again: the welcome waits for it", 1, second.sent.count { it == RtcMint.AUDIO_READY })
+    }
+
+    @Test fun aRejoinAfterTheAgentWasHeardSaysNothingAgain() {
+        val s = live()
+        val first = controlSockets.last()
+        first.deliver("{\"type\":\"control_ready\",\"session_id\":\"${s.sessionId}\"}"); pump()
+        peer.listener!!.onPlayoutStarted(); pump()
+        peer.stats = rtcStats(bytes = 800, level = 0.3)
+        sched.advance(200); pump()
+        first.listener!!.onClosed(1006, "gone"); pump()
+        sched.advance(RtcControl.REOPEN_AFTER_MS); pump()
+        val second = controlSockets.last()
+        second.deliver("{\"type\":\"control_ready\",\"session_id\":\"${s.sessionId}\"}"); pump()
+        assertEquals("the agent was heard: nothing to release", 0, second.sent.count { it == RtcMint.AUDIO_READY })
+    }
+
     @Test fun aPathLostOfflineIsNeverRestartedUntilTheNetworkIsBack() {
         live()
         net.set(false); pump()

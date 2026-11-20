@@ -601,6 +601,22 @@ internal class RtcCallSession(private val request: RtcCallRequest, private val e
     /** The speaker plays the call's audio: said once on the control channel, so the agent's greeting can go. */
     private var playing = false
     private var readySent = false
+    /** How many times the control channel has joined its call: the first join, then each rejoin. */
+    private var controlJoins = 0
+
+    /**
+     * A first join needs nothing: the queue drains. A REJOIN (the server closed the socket, or the network
+     * dropped it) may have taken the audio-ready frame with it: written just before the close and never read.
+     * While the agent has not been heard, it is said again; the agent's greeting waits for it, and a second
+     * one is harmless there. Once the agent was heard, nothing more is said.
+     */
+    private fun controlJoined() {
+        controlJoins++
+        if (controlJoins <= 1 || !readySent || firstVoiceSeen || phase == Phase.DONE) return
+        val channel = control ?: return
+        step("audio", "said ready again on the rejoined channel: the agent's welcome waits for it")
+        channel.sendHere("audio", RtcMint.AUDIO_READY)
+    }
 
     private fun playoutStarted() {
         playing = true
@@ -728,6 +744,13 @@ internal class RtcCallSession(private val request: RtcCallRequest, private val e
         this.listener = listener
         this.deps = deps
         if (phase == Phase.DONE) return@post
+        // An install whose session named no conversation host: no channel for the call, and never Graine's —
+        // before anything more is minted or dialled, the call goes to the WebSocket, as any failure before media.
+        if (controlUrl() == null) {
+            CallLog.error(CallUrls.NO_SOCKET_HOST)
+            fallback(RtcFallback.ERROR, CallUrls.NO_SOCKET_HOST)
+            return@post
+        }
         // Wanted before a cold call's mint begins: dialling, it never waits for the gateway's probe.
         dialWanted = true
         if (phase == Phase.IDLE) { phase = Phase.PREPARING; mint() }
@@ -1400,12 +1423,21 @@ internal class RtcCallSession(private val request: RtcCallRequest, private val e
 
     // ── the control channel ─────────────────────────────────────────────────
 
+    /**
+     * The control channel's address: the host the session names now, else the
+     * one the call was prepared with ([RtcControl.url]). Null when an install's
+     * session named none — [dial] then falls back before anything is dialled.
+     */
+    private fun controlUrl(): String? =
+        RtcControl.url(deps?.wsHost?.takeIf { it.isNotBlank() } ?: request.wsHost, sessionId, request.baseUrl)
+
     private fun openControl() {
         if (control != null) return
-        val host = deps?.wsHost?.takeIf { it.isNotBlank() } ?: request.wsHost
-        val c = RtcControl(RtcControl.url(host, sessionId), scheduler, env.openControl, object : RtcControl.Listener {
+        val url = controlUrl() ?: return
+        val c = RtcControl(url, scheduler, env.openControl, object : RtcControl.Listener {
             override fun onJoined() {
                 step("control", "joined${if (answeredAt > 0) " ${now() - answeredAt} ms after the answer" else ""}")
+                controlJoined()
                 listener.onControlJoined()
             }
             override fun onFrame(frame: ControlFrame) = onControl(frame)

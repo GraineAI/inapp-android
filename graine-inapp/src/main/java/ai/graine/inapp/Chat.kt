@@ -481,7 +481,13 @@ internal class TextChatSession(
             // In the subprotocol, never the query: queries land in access logs.
             protocols = listOf(CallFrames.SUBPROTOCOL, ticket.ticket)
         } else {
-            url = ChatUrls.direct(config.wsHost, config.webcallAgentId?.takeIf { it.isNotEmpty() } ?: config.agentId)
+            // No host for the direct socket on an install: the chat does not open — never on Graine's own host.
+            url = ChatUrls.direct(config.wsHost, config.baseUrl, config.webcallAgentId?.takeIf { it.isNotEmpty() } ?: config.agentId)
+                ?: run {
+                    CallLog.error(CallUrls.NO_SOCKET_HOST)
+                    failBeforeOpen(CallUrls.NO_SOCKET_HOST)
+                    return
+                }
             protocols = emptyList()
         }
         // The direct socket reads the variables off its URL. The gateway builds the conversation's context
@@ -627,9 +633,12 @@ internal class TextChatSession(
 }
 
 internal object ChatUrls {
-    /** The direct socket, when no ticket could be minted: `{wsHost}/chat/v1/{agent}?text_chat=1`. */
-    fun direct(wsHost: String?, agentId: String): String {
-        val host = (wsHost?.takeIf { it.isNotBlank() } ?: CallUrls.DEFAULT_WS_HOST).trimEnd('/')
+    /**
+     * The direct socket, when no ticket could be minted: `{wsHost}/chat/v1/{agent}?text_chat=1`.
+     * Null when there is no host to open it on ([CallUrls.socketHost]): never Graine's for an install.
+     */
+    fun direct(wsHost: String?, baseUrl: String, agentId: String): String? {
+        val host = CallUrls.socketHost(wsHost, baseUrl)?.trimEnd('/') ?: return null
         return "$host/chat/v1/${CallUrls.encodeURIComponent(agentId)}?text_chat=1"
     }
 }

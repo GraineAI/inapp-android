@@ -356,9 +356,56 @@ internal sealed class Inbound {
 internal object CallUrls {
     const val DEFAULT_WS_HOST = "wss://ws.graine.ai"
 
-    /** The direct socket, when no ticket could be minted: `{wsHost}/chat/v1/{agent}?webcall=1`. */
-    fun direct(wsHost: String?, agentId: String): String {
-        val host = (wsHost?.takeIf { it.isNotBlank() } ?: DEFAULT_WS_HOST).trimEnd('/')
+    /** The hosted dashboard's own names: a `baseUrl` on one of them, over https, is Graine's own platform. */
+    val GRAINE_CLOUD_HOSTS = setOf("graine.ai", "www.graine.ai", "app.graine.ai")
+
+    /** Why a conversation on an install did not open: its session named no conversation host ([socketHost] is null). */
+    const val NO_SOCKET_HOST =
+        "The conversation was not opened: this deployment's session did not say where its conversations run (no usable wsHost). " +
+            "An SDK whose baseUrl is your own Graine install never falls back to Graine's cloud."
+
+    /**
+     * Is [baseUrl] GRAINE'S OWN PLATFORM? https, on one of the hosted
+     * dashboard's names, on the default port. Anything else — an install of
+     * the customer's own, a dedicated instance, an address that does not parse —
+     * is a deployment of its own, and nothing there falls back to Graine's hosts.
+     */
+    fun isGraineCloud(baseUrl: String): Boolean {
+        val uri = runCatching { java.net.URI(baseUrl.trim()) }.getOrNull() ?: return false
+        if (!uri.scheme.equals("https", ignoreCase = true)) return false
+        if (uri.port != -1 && uri.port != 443) return false
+        return uri.host?.lowercase() in GRAINE_CLOUD_HOSTS
+    }
+
+    /** A WebSocket address with a host: `ws://` or `wss://`. */
+    fun isSocketAddress(address: String): Boolean {
+        val uri = runCatching { java.net.URI(address) }.getOrNull() ?: return false
+        val scheme = uri.scheme?.lowercase()
+        if (scheme != "wss" && scheme != "ws") return false
+        return !(uri.host ?: uri.rawAuthority).isNullOrEmpty()
+    }
+
+    /**
+     * WHERE THE CONVERSATION'S SOCKETS LIVE — the session's `wsHost`, for the
+     * direct socket and WebRTC's control channel.
+     *
+     * On Graine's own platform, exactly as always: the host the session names,
+     * else Graine's own. Anywhere else only a WebSocket address the session
+     * names: null without one, and the conversation is not opened — an app on
+     * an install never sends its users to Graine's cloud by default.
+     */
+    fun socketHost(wsHost: String?, baseUrl: String): String? {
+        if (isGraineCloud(baseUrl)) return wsHost?.takeIf { it.isNotBlank() } ?: DEFAULT_WS_HOST
+        val host = wsHost?.trim().orEmpty()
+        return host.takeIf { isSocketAddress(it) }
+    }
+
+    /**
+     * The direct socket, when no ticket could be minted: `{wsHost}/chat/v1/{agent}?webcall=1`.
+     * Null when there is no host to open it on ([socketHost]): never Graine's for an install.
+     */
+    fun direct(wsHost: String?, baseUrl: String, agentId: String): String? {
+        val host = socketHost(wsHost, baseUrl)?.trimEnd('/') ?: return null
         return "$host/chat/v1/${encodeURIComponent(agentId)}?webcall=1"
     }
 

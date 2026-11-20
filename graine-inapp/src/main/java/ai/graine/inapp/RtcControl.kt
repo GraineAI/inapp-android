@@ -194,8 +194,13 @@ internal class RtcControl(
         const val OPEN_TIMEOUT_MS = 25_000L
         const val PING = "{\"type\":\"ping\"}"
 
-        /** `{wsHost}/control/v1/{sessionId}`. */
-        fun url(wsHost: String?, sessionId: String): String =
-            (wsHost?.takeIf { it.isNotBlank() } ?: CallUrls.DEFAULT_WS_HOST).trimEnd('/') + PATH + CallUrls.encodeURIComponent(sessionId)
+        /**
+         * `{wsHost}/control/v1/{sessionId}`. Null when there is no host to open
+         * it on ([CallUrls.socketHost]): an install's session named none — never Graine's host.
+         */
+        fun url(wsHost: String?, sessionId: String, baseUrl: String): String? {
+            val host = CallUrls.socketHost(wsHost, baseUrl)?.trimEnd('/') ?: return null
+            return host + PATH + CallUrls.encodeURIComponent(sessionId)
+        }
     }
 }

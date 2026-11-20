@@ -393,6 +393,6 @@ class ChatTest {
         assertEquals(ChatInbound.Ignored, ChatInbound.parse("""{"type":"app_action"}"""))
         assertEquals(ChatInbound.TurnStart, ChatInbound.parse("""{"type":"beginning_of_stream"}"""))
         assertTrue(ChatInbound.parse("""{"type":"widget_pending"}""") is ChatInbound.WidgetPending)
-        assertEquals("wss://ws.graine.ai/chat/v1/a%20b?text_chat=1", ChatUrls.direct(null, "a b"))
+        assertEquals("wss://ws.graine.ai/chat/v1/a%20b?text_chat=1", ChatUrls.direct(null, "https://www.graine.ai", "a b"))
     }
 }

@@ -17,7 +17,7 @@ Integration guide: https://www.graine.ai/docs/in-app/android
 ```kotlin
 // app/build.gradle.kts
 dependencies {
-    implementation("ai.graine:inapp-android:0.15.4")
+    implementation("ai.graine:inapp-android:0.15.5")
 }
 ```
 
@@ -47,6 +47,13 @@ class App : Application() {
     }
 }
 ```
+
+**On your own Graine install**, `baseUrl` is your install's dashboard address
+(`https://agents.example.com`), in every `GraineConfig` — every named agent's
+too. The SDK then opens conversations only where your install says: if its
+answer names no conversation address (`wsHost`), the chat or call does not
+open and says why — it never falls back to Graine's cloud. On Graine's cloud
+keep `https://www.graine.ai`.
 
 In your first activity, mount the engine once and add the bar:
 
@@ -311,8 +318,8 @@ ring, the call screen or the outcomes.
 
 ```kotlin
 dependencies {
-    implementation("ai.graine:inapp-android:0.15.4")
-    implementation("ai.graine:inapp-android-rtc:0.15.4")   // same version as the SDK
+    implementation("ai.graine:inapp-android:0.15.5")
+    implementation("ai.graine:inapp-android-rtc:0.15.5")   // same version as the SDK
 }
 ```
 
@@ -442,7 +449,7 @@ turns away any other app. To **require a verified app**, add Play Integrity
 ```kotlin
 // app/build.gradle.kts
 dependencies {
-    implementation("ai.graine:inapp-android:0.15.4")
+    implementation("ai.graine:inapp-android:0.15.5")
     implementation("com.google.android.play:integrity:1.4.0")
 }
 ```

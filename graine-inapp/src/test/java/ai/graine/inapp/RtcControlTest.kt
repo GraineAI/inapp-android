@@ -20,7 +20,7 @@ class RtcControlTest {
     private var joins = 0
 
     private fun control(): RtcControl {
-        val c = RtcControl(RtcControl.url("wss://ws.graine.ai", "abc123"), sched, { url, l ->
+        val c = RtcControl(RtcControl.url("wss://ws.graine.ai", "abc123", "https://www.graine.ai")!!, sched, { url, l ->
             FakeSipSocket().also { it.url = url; it.listener = l; sockets += it }
         }, object : RtcControl.Listener {
             override fun onJoined() { joins++ }
@@ -36,8 +36,9 @@ class RtcControlTest {
     @Test fun opensTheSessionsControlUrl() {
         control()
         assertEquals("wss://ws.graine.ai/control/v1/abc123", sockets.single().url)
-        assertEquals("the SDK's default host", "wss://ws.graine.ai/control/v1/x", RtcControl.url(null, "x"))
-        assertEquals("wss://ws.graine.ai/control/v1/x", RtcControl.url("wss://ws.graine.ai/", "x"))
+        // On Graine's own platform, as always; an install never gets this default (OwnInstallTest).
+        assertEquals("the SDK's default host", "wss://ws.graine.ai/control/v1/x", RtcControl.url(null, "x", "https://www.graine.ai"))
+        assertEquals("wss://ws.graine.ai/control/v1/x", RtcControl.url("wss://ws.graine.ai/", "x", "https://www.graine.ai"))
     }
 
     @Test fun queuesUntilReadyThenFlushesInOrderWithTheNewestScreenOnly() {

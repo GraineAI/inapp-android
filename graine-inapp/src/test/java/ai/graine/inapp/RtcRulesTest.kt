@@ -64,6 +64,14 @@ class RtcRulesTest {
         assertEquals("a seatbelt: ~13x the 37 ms median answer, never 0.10.2's 3 s", 500, RtcDial.ANSWER_AFTER_HEARD_MS)
         // Two stuck dials, each with a second of setup, inside the attempt's budget: the redial must be reachable.
         assertTrue(RtcDial.MAX_DIALS * (RtcDial.ANSWER_AFTER_HEARD_MS + 1_000) < RtcDial.ATTEMPT_BUDGET_MS)
+        // 6 Dec 2026: once a dial of the call missed its half second, the server is slow — its later dials wait 3 s, on
+        // any link (the reply and the answer come the same way). A stuck server: the first dial's half second, then two
+        // dials on that clock (a first dial ahead of its registration is not counted), each with a second of setup.
+        assertEquals(3_000, RtcDial.ANSWER_AFTER_SLOW_ANSWER_MS)
+        assertEquals(500, RtcDial.answerAfterHeardMs(1.0, afterSlowAnswer = false))
+        assertEquals("the server's time, not the link's", 3_000, RtcDial.answerAfterHeardMs(9.0, afterSlowAnswer = true))
+        assertTrue(RtcDial.ANSWER_AFTER_HEARD_MS + 1_000 + RtcDial.MAX_DIALS * (RtcDial.ANSWER_AFTER_SLOW_ANSWER_MS + 1_000) < RtcDial.ATTEMPT_BUDGET_MS)
+        assertEquals(setOf(401, 403, 407), RtcDial.CREDENTIAL_REFUSALS)
         assertEquals(8_000, RtcDial.ICE_CONNECT_DEADLINE_MS)
         assertEquals(12_000, RtcDial.ATTEMPT_BUDGET_MS)
         // A dial given up on keeps its socket for its CANCEL's ending: the voice bar's grace, longer than the stack's usual close.

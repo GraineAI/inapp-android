@@ -1,3 +1,17 @@
+## 0.15.6
+
+- **A WebRTC call to a server that is slow to answer connects, instead of continuing on the standard connection.** A
+  dial the server has acknowledged but not answered within half a second is cancelled and made once more on a fresh
+  connection. When the server was only slow, the second dial was cancelled the same way just as its answer came, and
+  the call continued on the standard connection; when that answer crossed the cancel, the credential the call was
+  using ended with it and the next registration was refused. Once a dial of a call has missed its half second, every
+  later dial of that call now waits 3 seconds for its answer. A server that never answers still moves the call to the
+  standard connection, 3 seconds later, with `transportFallbackReason` `no_answer`.
+- **A registration refused on a fresh connection asks for a new credential**, once per call, and the call goes on over
+  WebRTC. A call's first registration that is refused continues on the standard connection, as before.
+- Nothing to change in your app. `inapp-android-rtc` moves to 0.15.6 beside it: the two always share a version. Update
+  both together.
+
 ## 0.15.5
 
 - **The agent's greeting no longer waits out its hold when the call's control connection reconnects.** The agent

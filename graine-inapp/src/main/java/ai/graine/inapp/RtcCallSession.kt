@@ -245,6 +245,10 @@ internal class RtcCallSession(private val request: RtcCallRequest, private val e
     private var dialledAhead = false
     /** A dial ahead of the registration failed in this call: it registers first from now on. */
     private var registerFirst = false
+    /** A dial of this call missed [RtcDial.ANSWER_AFTER_HEARD_MS]: the server is slow, and every later dial waits [RtcDial.ANSWER_AFTER_SLOW_ANSWER_MS]. */
+    private var slowAnswerSeen = false
+    /** A fresh connection's REGISTER was refused for its retired credential and a new one minted: once a call. */
+    private var remintedForRefusal = false
     private var registerTimer: (() -> Unit)? = null
     private var probing = false
     private var probed = false
@@ -712,6 +716,21 @@ internal class RtcCallSession(private val request: RtcCallRequest, private val e
             step("register", "failed with the dial already out: $failure")
             return
         }
+        // A fresh connection's REGISTER refused for its credential: the server retired it when a dial of this call placed
+        // with it completed (an answer that crossed the CANCEL is ACKed and BYEd). A new one, once, and the call goes on
+        // inside WebRTC; a first registration refused still falls back — nothing of this call's ended that credential.
+        val code = failure.code
+        if (redialFrom != null && dialWanted && phase == Phase.DIALING && !remintedForRefusal && code != null && code in RtcDial.CREDENTIAL_REFUSALS) {
+            remintedForRefusal = true
+            step("register", "refused on a fresh connection ($failure): the credential ended with an earlier dial of this call; minting a new one")
+            stopSignalling()
+            closePeer()
+            creds = null
+            // The new credential's own time: the budget makes room for it, never past the attempt's cap.
+            extendBudget(now() + (mintMs ?: 1_000L) + dialAllowanceMs())
+            mint()
+            return
+        }
         registerFailure = failure
         step("register", "failed: $failure")
         ua?.stop()
@@ -895,10 +914,15 @@ internal class RtcCallSession(private val request: RtcCallRequest, private val e
             // attempt's budget still has room. Started once per INVITE — onChallenged stops it, and the INVITE with
             // credentials starts it again from its own reply. An answer that has arrived is never stuck: onAnswered
             // runs as the 200 is read, before its SDP is applied, and stops it.
+            // Once a dial of this call has missed it, ANSWER_AFTER_SLOW_ANSWER_MS: that server is slow, and a second half
+            // second only cancels an answer on its way (whose BYE would end the credential with it).
             if (answerClock == null) {
-                answerClock = scheduler.schedule(RtcDial.answerAfterHeardMs(pace())) {
+                answerClock = scheduler.schedule(RtcDial.answerAfterHeardMs(pace(), slowAnswerSeen)) {
                     answerClock = null
-                    if (seq == dialSeq && phase == Phase.DIALING) dialFailed(null, "no_answer")
+                    if (seq == dialSeq && phase == Phase.DIALING) {
+                        slowAnswerSeen = true
+                        dialFailed(null, "no_answer")
+                    }
                 }
             }
         }
@@ -1062,7 +1086,7 @@ internal class RtcCallSession(private val request: RtcCallRequest, private val e
     }
 
     /** What a fresh dial needs: a registration, its INVITE heard, its answer — on this link's pace — and a second to spare. */
-    private fun dialAllowanceMs(): Long = (registerMs ?: 2_000L) + RtcDial.heardDeadlineMs(registerMs) + RtcDial.answerAfterHeardMs(pace()) + 1_000L
+    private fun dialAllowanceMs(): Long = (registerMs ?: 2_000L) + RtcDial.heardDeadlineMs(registerMs) + RtcDial.answerAfterHeardMs(pace(), slowAnswerSeen) + 1_000L
 
     private fun cancelDialTimers() {
         heardTimer?.invoke(); heardTimer = null

@@ -489,6 +489,7 @@ class RtcCallSessionTest {
         s.dial(deps, listener); pump()
         assertEquals(listOf("fallback register_failed"), log)
         assertTrue(peer.closed)
+        assertEquals("a first registration refused: nothing of this call's ended that credential", 1, mints.size)
     }
 
     @Test fun aRegistrationThatNeverCompletesFallsBack() {
@@ -539,9 +540,90 @@ class RtcCallSessionTest {
         assertEquals("a fresh socket and registration", 2, sipSockets.size)
         peer.candidate("srflx"); pump()
         assertEquals("dialled again: challenged, then with its credentials", 2, sip.requests("INVITE").size)
-        sched.advance(500); pump()
+        // A dial of this call missed its half second: the server is slow, and this dial waits ANSWER_AFTER_SLOW_ANSWER_MS.
+        sched.advance(RtcDial.ANSWER_AFTER_HEARD_MS); pump()
+        assertTrue("a second half second cancels an answer on its way", log.isEmpty() && sip.requests("CANCEL").isEmpty())
+        sched.advance(RtcDial.ANSWER_AFTER_SLOW_ANSWER_MS - RtcDial.ANSWER_AFTER_HEARD_MS - 1); pump()
+        assertTrue(log.isEmpty())
+        sched.advance(1); pump()
         assertEquals("heard twice, never answered", listOf("fallback no_answer"), log)
         assertEquals("that INVITE was cancelled too", 1, sip.requests("CANCEL").size)
+    }
+
+    // ── a slow feature server (6 Dec 2026, a client install's first call after a quiet spell) ──
+
+    /**
+     * The first dial went ahead of its registration and was not answered within half a second; the second was answered
+     * 0.49 s after its own reply — as its half second ran out — so the answer crossed the CANCEL, its BYE ended the call
+     * the credential was minted for, and the next registration was refused: the WebSocket. Slow is not stuck.
+     */
+    @Test fun aSlowServersSecondDialWaitsForItsAnswerAndConnects() {
+        openSip = false
+        sbc.registerSilent = true                           // the registration still on its way when the tapped call dials
+        sbc.inviteAnswer = FakeSbc.Answer.TRYING_ONLY
+        val s = RtcCallSession(request, env)
+        s.dial(deps, listener); sched.drain()
+        peer.candidate("srflx"); sched.drain()
+        sip.open(); pump()
+        assertTrue(steps.contains("dial: not waiting for the registration"))
+        sched.advance(RtcDial.ANSWER_AFTER_HEARD_MS); pump()
+        assertEquals("the first dial missed its half second: a fresh connection", 2, sipSockets.size)
+
+        sbc.registerSilent = false
+        sbc.inviteAnswer = FakeSbc.Answer.SILENT
+        peer.candidate("srflx"); sched.drain()
+        sip.open(); pump()
+        val second = challenged(sip.requests("INVITE").single())
+        sip.deliver(sbc.response(second, 100)); pump()
+        sched.advance(RtcDial.ANSWER_AFTER_HEARD_MS + 10); pump()
+        assertEquals("the second dial was given up as its answer came", 2, sipSockets.size)
+        assertTrue(sip.requests("CANCEL").isEmpty())
+        sip.deliver(sbc.answerTo(second)); pump()
+        peer.ice("connected"); pump()
+        assertEquals(listOf("media"), log)
+        assertEquals("one credential: nothing of this call ended it", 1, mints.size)
+    }
+
+    /** …and when an answer did cross the CANCEL, its BYE retired the credential: the fresh connection mints a new one, once. */
+    @Test fun aRegistrationRefusedOnAFreshConnectionMintsANewCredentialAndConnects() {
+        dialledByHand()
+        val second = challenged(sip.requests("INVITE").single())
+        sip.deliver(sbc.response(second, 100)); pump()
+        openSip = false
+        sched.advance(RtcDial.ANSWER_AFTER_HEARD_MS); pump()
+        val old = sipSockets[0]
+        assertEquals("given up on: a fresh connection", 2, sipSockets.size)
+        old.deliver(sbc.answerTo(second)); pump()           // answered as the CANCEL left: ACKed and BYEd — completed,
+        assertEquals(1, old.requests("BYE").size)           // and the server retires the credential with that call
+
+        sbc.registerAnswer = 403
+        mint = { HttpReply(200, mintReply().put("username", "web-fresh").toString()) }
+        sip.open(); pump()
+        assertEquals("a new credential", 2, mints.size)
+        assertEquals("for the same conversation", mints[0].getString("session_id"), mints[1].getString("session_id"))
+        assertEquals("on a connection of its own", 3, sipSockets.size)
+        assertTrue(steps.any { it.startsWith("register: refused on a fresh connection (Rejected 403)") })
+        assertTrue("no fallback for it", log.none { it.startsWith("fallback") })
+
+        sbc.registerAnswer = 200
+        sbc.inviteAnswer = FakeSbc.Answer.OK
+        peer.candidate("srflx"); sched.drain()
+        sip.open(); pump()
+        val invite = sip.requests("INVITE").last()
+        assertTrue("dialled on the new credential", (invite.header("authorization") ?: invite.header("proxy-authorization"))!!.contains("web-fresh"))
+        peer.ice("connected"); pump()
+        assertEquals(listOf("media"), log)
+        assertTrue(sbc.badDigests.isEmpty())
+    }
+
+    @Test fun aRegistrationRefusedAgainOnTheNewCredentialFallsBack() {
+        dialledByHand()
+        val second = challenged(sip.requests("INVITE").single())
+        sip.deliver(sbc.response(second, 100)); pump()
+        sbc.registerAnswer = 403
+        sched.advance(RtcDial.ANSWER_AFTER_HEARD_MS); pump()
+        assertEquals(listOf("fallback register_failed"), log)
+        assertEquals("one new credential a call, never a third", 2, mints.size)
     }
 
     // ── the answer clock runs from the INVITE with credentials' own reply ──

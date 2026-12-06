@@ -297,6 +297,31 @@ internal object RtcDial {
      * redial a healthy call. 1.25 s at the slowest.
      */
     fun answerAfterHeardMs(pace: Double): Long = RtcPace.scaled(ANSWER_AFTER_HEARD_MS, pace)
+
+    /**
+     * …and once a dial of this call has missed that half second, every later dial of it waits this long instead. The
+     * server that missed it was SLOW at least as often as it was stuck: a client install's first call after a quiet
+     * spell (6 Dec 2026) did not answer its first dial within half a second and answered the second 0.49 s after that
+     * dial's own reply — as its half second ran out — so the answer crossed the CANCEL and was ended at once. That BYE
+     * completed the call the credential was minted for, the server retired the credential, and the next registration
+     * was refused: a call that was about to connect went to the WebSocket. A server that is stuck still goes there,
+     * three seconds later, well inside the attempt's budget. Not scaled by the link's pace: the dial's reply and its
+     * answer come the same way, so the time between them is the server's, and three seconds hold a slow link's jitter.
+     */
+    const val ANSWER_AFTER_SLOW_ANSWER_MS = 3_000L
+
+    /** The answer clock for a dial: [answerAfterHeardMs] until a dial of this call has missed it, [ANSWER_AFTER_SLOW_ANSWER_MS] after. */
+    fun answerAfterHeardMs(pace: Double, afterSlowAnswer: Boolean): Long =
+        if (afterSlowAnswer) ANSWER_AFTER_SLOW_ANSWER_MS else answerAfterHeardMs(pace)
+
+    /**
+     * A REGISTER on a fresh connection refused for its credential: the server retired it, because a dial of this call
+     * placed with it completed (an answer that crossed a CANCEL is ACKed and BYEd — completed). Such a refusal is
+     * answered with a new credential, once a call; a first registration refused is not (nothing of this call's ended
+     * that credential, so a new one would only be refused the same way).
+     */
+    val CREDENTIAL_REFUSALS = setOf(401, 403, 407)
+
     /**
      * How long a dial given up on keeps its socket for its own ending: its CANCEL and the 487, or the
      * ACK and BYE of an answer that crossed the CANCEL, all travel on the socket the dial was placed

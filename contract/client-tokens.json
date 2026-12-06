@@ -96,6 +96,7 @@
     "session": [],
     "app_verify": [],
     "signout": [],
+    "page_guide": [],
     "ticket_text": [
       "chat"
     ],

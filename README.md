@@ -15,11 +15,19 @@ Integration guide: https://www.graine.ai/docs/in-app/android
 ## Install
 
 ```kotlin
+// settings.gradle.kts, beside google() and mavenCentral()
+maven("https://maven.graine.ai") { content { includeGroup("ai.graine") } }
+
 // app/build.gradle.kts
 dependencies {
     implementation("ai.graine:inapp-android:0.15.7")
 }
 ```
+
+The `maven` line asks [Graine's Maven repository](https://maven.graine.ai) for Graine's
+libraries and nothing else: every version with what it changed, its files and their
+signatures. If your builds download through a mirror or an allow-list, add the address there
+too ([how](https://www.graine.ai/docs/in-app/maven)).
 
 Or build it from this repository: `./gradlew :graine-inapp:publishToMavenLocal`,
 then add `mavenLocal()` to your repositories.

@@ -16,8 +16,7 @@
  *                                    target), named after its project.
  *
  *   ./gradlew publishToMavenLocal    into ~/.m2, for an app built on this machine
- *   ./gradlew mavenCentralBundle     the publications of every module at this release's
- *                                    version (GRAINE_VERSION), signed, staged and zipped
+ *   ./gradlew mavenCentralBundle     every module's publications, signed, staged and zipped
  *                                    as build/central/central-bundle.zip; uploaded by
  *                                    sdk/scripts/publish-maven-central.sh
  *
@@ -163,16 +162,8 @@ if ("mavenCentralBundle" !in rootProject.tasks.names) {
         doFirst { commandLine("node", guard.path, zip.get().archiveFile.get().asFile.path) }
     }
 }
-// A library that keeps an older version than the build's (the Compose helper, when its code did not change) is on Maven
-// Central already, and a version there is published once: the bundle leaves it out.
-val release = providers.gradleProperty("GRAINE_VERSION").orNull
-val inThisRelease = release == null || version.toString() == release
 val stageThisProject = tasks.named("publishAllPublicationsToCentralStagingRepository")
-val thisLibrary = "${project.name} stays at $version"
-rootProject.tasks.named("zipMavenCentralBundle") {
-    if (inThisRelease) dependsOn(stageThisProject)
-    else doFirst { logger.lifecycle("$thisLibrary: not in the bundle of $release") }
-}
+rootProject.tasks.named("zipMavenCentralBundle") { dependsOn(stageThisProject) }
 
 /**
  * What Central validates, checked before anything is uploaded: in every

@@ -15,19 +15,24 @@ Integration guide: https://www.graine.ai/docs/in-app/android
 ## Install
 
 ```kotlin
-// settings.gradle.kts, beside google() and mavenCentral()
-maven("https://maven.graine.ai") { content { includeGroup("ai.graine") } }
+// settings.gradle.kts, in repositories { … }, before google() and mavenCentral()
+maven("https://maven.graine.ai") {
+    content {
+        includeGroup("ai.graine")
+        includeGroup("io.github.webrtc-sdk")
+    }
+}
 
 // app/build.gradle.kts
 dependencies {
-    implementation("ai.graine:inapp-android:0.15.7")
+    implementation("ai.graine:inapp-android:0.15.8")
 }
 ```
 
-The `maven` line asks [Graine's Maven repository](https://maven.graine.ai) for Graine's
-libraries and nothing else: every version with what it changed, its files and their
-signatures. If your builds download through a mirror or an allow-list, add the address there
-too ([how](https://www.graine.ai/docs/in-app/maven)).
+The `maven` block asks [Graine's Maven repository](https://maven.graine.ai) for Graine's
+libraries and the WebRTC engine under their calls, and nothing else. It has every version, with
+what it changed, its files and their signatures. If your builds download through a mirror or an
+allow-list, add the address there too ([how](https://www.graine.ai/docs/in-app/maven)).
 
 Or build it from this repository: `./gradlew :graine-inapp:publishToMavenLocal`,
 then add `mavenLocal()` to your repositories.
@@ -326,8 +331,8 @@ ring, the call screen or the outcomes.
 
 ```kotlin
 dependencies {
-    implementation("ai.graine:inapp-android:0.15.7")
-    implementation("ai.graine:inapp-android-rtc:0.15.7")   // same version as the SDK
+    implementation("ai.graine:inapp-android:0.15.8")
+    implementation("ai.graine:inapp-android-rtc:0.15.8")   // same version as the SDK
 }
 ```
 
@@ -457,7 +462,7 @@ turns away any other app. To **require a verified app**, add Play Integrity
 ```kotlin
 // app/build.gradle.kts
 dependencies {
-    implementation("ai.graine:inapp-android:0.15.7")
+    implementation("ai.graine:inapp-android:0.15.8")
     implementation("com.google.android.play:integrity:1.4.0")
 }
 ```

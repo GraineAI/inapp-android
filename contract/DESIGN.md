@@ -1052,7 +1052,8 @@ luminance above 0.5), dark otherwise.
    `call.textMuted`, one line, tabular digits. First match wins:
    - missed → `statusText.missed`;
    - ended → `statusText.ended` for a call that ended normally; the SDK's own
-     words for "Call failed" and "Declined";
+     words for "Call failed" and "Declined", and on the iPhone Simulator, which
+     holds no call, "Calls need a real iPhone" (iOS 0.15.8);
    - ringing, a scheduled call (`hosted: "1"`) → `statusText.scheduled`;
    - ringing, any other call → `statusText.ringing`;
    - connecting (either direction) or reconnecting → `statusText.connecting`;
@@ -1096,7 +1097,8 @@ luminance above 0.5), dark otherwise.
        share less 8 (at least 64), fully round ends, the icon centred.
 
      While connecting the buttons work. Once ended they sit at 40% opacity and
-     do nothing, and the screen closes 1 s later.
+     do nothing, and the screen closes 1 s later (4 s when it says that calls
+     need a real iPhone, so that it can be read).
    - Each button tells the screen reader its label, and on or off for mute and
      speaker; the avatar is decoration.
 

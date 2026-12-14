@@ -1,3 +1,11 @@
+## 0.15.8
+
+- **The same library as 0.15.7, with the new number.** Every Graine library has the same version, and this one changes
+  what calls do on the iPhone Simulator, in the iOS SDK. Nothing in `inapp-android` or `inapp-android-rtc` changed, and
+  there is nothing to change in your app.
+- It is on Graine's own Maven repository, [maven.graine.ai](https://maven.graine.ai): your build needs the lines the
+  [guide](https://www.graine.ai/docs/in-app/maven#add-it-to-your-build) shows. Update both libraries together.
+
 ## 0.15.7
 
 - **A user who signs out is signed out on this phone, even after the app restarts.** The SDK now keeps, one-way, who

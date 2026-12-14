@@ -4,7 +4,8 @@ This module depends on **WebRTC** (Google's libwebrtc), used as a prebuilt,
 symbol-prefixed Android library: `io.github.webrtc-sdk:android-prefixed-stripped`
 version `150.7871.01` (its Java classes live in `livekit.org.webrtc`). The
 module itself contains none of its code; your app's build downloads the
-library from Maven Central and packages its native code for each ABI.
+library from maven.graine.ai or Maven Central, which have the same file, and
+packages its native code for each ABI.
 
 Include the notices below in your app's open-source licences screen.
 

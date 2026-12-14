@@ -176,6 +176,13 @@ interface GraineCallListener {
      * call is live.
      */
     fun onCallConnection(connection: GraineCallConnection) {}
+    /**
+     * The call nobody answered is no longer to be shown: the user it rang for
+     * signed out, or someone else signed in. Take down what your app shows of
+     * it ("Missed call", a Call back button); the SDK's own notification goes
+     * by itself. New in 0.15.7.
+     */
+    fun onMissedCallCleared(callId: String) {}
 }
 
 /**

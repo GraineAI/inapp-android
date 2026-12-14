@@ -47,7 +47,7 @@ data class GraineChatTurn @JvmOverloads constructor(
     val session: String? = null,
 ) {
     enum class Delivery {
-        /** Waiting for the connection: typed while the chat was not connected, sent when it is. */
+        /** Waiting to go: typed while the chat was not connected, or before the agent's opening was over — 2 seconds at most — and sent then. */
         SENDING,
         /** On its way to the agent. */
         SENT,
@@ -289,7 +289,10 @@ internal data class ChatSessionConfig(
 
 /** What a text session reports, on its scheduler thread. */
 internal interface ChatSessionEvents {
+    /** It opened. The customer's lines — those waiting, and those said now — are held for the agent's opening until [onHeldSent]. */
     fun onOpen() {}
+    /** The agent's opening is over, or its wait ran out ([TextChatSession.OPENING_WAIT_MS]): the lines it held, if any, went out. */
+    fun onHeldSent() {}
     /** It never opened. */
     fun onFailed(error: String) {}
     /** It was open and is over, not by this side's hand. `unsent` are the lines that never reached the socket. */
@@ -305,8 +308,8 @@ internal interface ChatSessionEvents {
      * waiting for it. Unless implemented, [onFailed] hears its sentence.
      */
     fun onRefused(error: GraineError, unsent: List<String>) = onFailed(error.message)
-    /** A turn began: its first words or its start marker. */
-    fun onAgentTurnStart() {}
+    /** A turn began: its first words or its start marker. [opening]: the connection's opening, marked before it was over — only a marker promises an end. */
+    fun onAgentTurnStart(opening: Boolean) {}
     /** The turn's words are complete (`<end_of_stream>`). */
     fun onAgentTurnEnd() {}
     fun onWidget(widget: JSONObject) {}
@@ -341,16 +344,16 @@ internal class ChatSessionDeps(
  * ONE TEXT CONVERSATION ON ONE SOCKET.
  *
  *   ticket (mode "text") or the direct `?text_chat=1` URL → socket with
- *   context_token (call_type "text_chat") → init → app_context → the lines
- *   typed while it was connecting → ping every 25 s; the agent's words in,
- *   with their turn markers read and removed; components and actions in;
+ *   context_token (call_type "text_chat") → init → app_context → the agent's
+ *   opening → the lines typed until then → ping every 25 s; the agent's words
+ *   in, with their turn markers read and removed; components and actions in;
  *   lines, context, events, component answers and action results out; stop
  *   and close to finish.
  *
- * Lines sent before the socket opens are held and go out right after init,
- * in order; a session that closes hands back whatever never reached the
- * socket ([ChatSessionEvents.onClosed]'s `unsent`), so the next one can send it.
- * All state lives on the scheduler's thread.
+ * Lines sent before the agent's opening is over — while it connects, or just
+ * after — are held and go out then, in order; a session that closes hands back
+ * whatever never reached the socket ([ChatSessionEvents.onClosed]'s `unsent`),
+ * so the next one can send it. All state lives on the scheduler's thread.
  */
 internal class TextChatSession(
     private val config: ChatSessionConfig,
@@ -368,6 +371,9 @@ internal class TextChatSession(
     private val outbox = ArrayDeque<String>(initialOutbox)
     /** Inside an agent turn: its first words or its start marker came, its end marker has not. */
     private var inTurn = false
+    /** From the open until the agent's opening is over ([sendHeld]): what the customer says waits in [outbox]. */
+    private var holding = false
+    private var holdTimer: (() -> Unit)? = null
 
     fun start() = scheduler.post {
         if (phase != Phase.NEW) return@post
@@ -378,9 +384,9 @@ internal class TextChatSession(
         }
     }
 
-    /** The customer's line. Held until the socket is open; lost only if every later session fails too. */
+    /** The customer's line. Held until the agent's opening is over; lost only if every later session fails too. */
     fun say(text: String) = scheduler.post {
-        if (phase == Phase.OPEN && outbox.isEmpty() && send(ChatFrames.text(text))) return@post
+        if (phase == Phase.OPEN && !holding && outbox.isEmpty() && send(ChatFrames.text(text))) return@post
         outbox.addLast(text)
         if (outbox.size > OUTBOX_MAX) outbox.removeFirst()
     }
@@ -405,7 +411,7 @@ internal class TextChatSession(
     fun submitWidget(widgetId: String, data: Map<String, Any?>, summary: String) = scheduler.post {
         if (phase == Phase.OPEN) send(ChatFrames.widgetResult(widgetId, data))
         if (summary.isNotEmpty()) {
-            if (phase == Phase.OPEN && outbox.isEmpty() && send(ChatFrames.text(summary))) return@post
+            if (phase == Phase.OPEN && !holding && outbox.isEmpty() && send(ChatFrames.text(summary))) return@post
             outbox.addLast(summary)
         }
     }
@@ -438,6 +444,9 @@ internal class TextChatSession(
      */
     @Volatile private var refused: GraineError? = null
 
+    /** The ticket route answered 429 — busy: this try fails and the reconnect ladder asks again, never the direct socket. */
+    @Volatile private var busy = false
+
     /**
      * A fresh text ticket — each is single-use, and a text one opens a typed
      * conversation, not a call — through the one door (the app's declaration and
@@ -453,6 +462,7 @@ internal class TextChatSession(
         val reply = EmbedRequest.send(url, body, tokens = deps.tokens, newConnection = true) { json -> deps.http.post(url, json) }
         if (reply.code !in 200..299) {
             refused = EmbedRequest.appRefusal(reply) ?: ClientTokenRules.refusal(reply.code, reply.body)
+            busy = reply.code == 429
             null
         } else {
             val o = JSONObject(reply.body)
@@ -472,6 +482,13 @@ internal class TextChatSession(
             stopTimers()
             events.onRefused(e, outbox.toList())
             outbox.clear()
+            return
+        }
+        // BUSY — the ticket route's rate limit, or the workspace's chats at their cap: the direct socket is refused too
+        // where the ticket's proof is required, and under load it is one more connection for nothing. This try fails;
+        // the reconnect ladder waits and asks again.
+        if (ticket == null && busy) {
+            failBeforeOpen("Graine is busy right now — trying again shortly.")
             return
         }
         val url: String
@@ -534,12 +551,31 @@ internal class TextChatSession(
         // The screen set before the chat opened is the whole context for the agent's first line.
         runCatching { deps.contextFrame() }.getOrNull()?.let { send(CallFrames.appContext(it)) }
         schedulePing()
+        // THE AGENT'S OPENING FIRST (contract/DESIGN.md): what the customer types before it is over — while the chat
+        // connected, or in the second a signed-in customer's welcome takes — waits for it and then goes, in order; at
+        // most OPENING_WAIT_MS. Sent at once, it reached Graine before the welcome was said, and the welcome came back
+        // under the customer's first line as if it answered it (a client's app, 10 Dec 2026: "hello", then the welcome,
+        // then the reply).
+        holding = true
+        holdTimer = scheduler.schedule(OPENING_WAIT_MS) { holdTimer = null; sendHeld() }
         events.onOpen()
-        // What the customer typed while it connected, in order.
+    }
+
+    /**
+     * The agent's opening is over — an end marker, with words before it or on its own (an agent that opens with
+     * nothing), or the history that stands in for one — or its wait ran out: what waited goes, in order. Once per
+     * connection.
+     */
+    private fun sendHeld() {
+        if (!holding) return
+        holding = false
+        holdTimer?.invoke(); holdTimer = null
+        if (phase != Phase.OPEN) return
         while (outbox.isNotEmpty() && phase == Phase.OPEN) {
             if (!send(ChatFrames.text(outbox.first()))) break
             outbox.removeFirst()
         }
+        events.onHeldSent()
     }
 
     private fun schedulePing() {
@@ -561,6 +597,7 @@ internal class TextChatSession(
     private fun closedRemotely(code: Int, error: String?) {
         if (phase != Phase.OPEN) return
         phase = Phase.CLOSED
+        holding = false
         stopTimers()
         if (inTurn) { inTurn = false; events.onAgentTurnEnd() }
         events.onClosed(code, error, outbox.toList())
@@ -570,6 +607,7 @@ internal class TextChatSession(
     private fun stopTimers() {
         openTimer?.invoke(); openTimer = null
         pingTimer?.invoke(); pingTimer = null
+        holdTimer?.invoke(); holdTimer = null
     }
 
     private fun send(text: String): Boolean = socket?.send(text) ?: false
@@ -581,15 +619,16 @@ internal class TextChatSession(
             is ChatInbound.Text -> {
                 // A turn marker is not a word anybody said; a text turn starts on its first words when it has no start marker.
                 val chunk = CallText.readAgentChunk(f.data)
-                if ((chunk.startsTurn || chunk.text.isNotEmpty()) && !inTurn) { inTurn = true; events.onAgentTurnStart() }
+                if (chunk.startsTurn || (chunk.text.isNotEmpty() && !inTurn)) turnStarted(marked = chunk.startsTurn)
                 if (chunk.text.isNotEmpty()) events.onAgentWords(chunk.text)
-                if (chunk.endsTurn && inTurn) { inTurn = false; events.onAgentTurnEnd() }
+                if (chunk.endsTurn) turnEnded()
             }
-            ChatInbound.TurnStart -> if (!inTurn) { inTurn = true; events.onAgentTurnStart() }
-            ChatInbound.TurnEnd -> if (inTurn) { inTurn = false; events.onAgentTurnEnd() }
+            ChatInbound.TurnStart -> turnStarted(marked = true)
+            ChatInbound.TurnEnd -> turnEnded()
             is ChatInbound.Widget -> events.onWidget(f.widget)
             is ChatInbound.WidgetPending -> events.onWidgetPending(f.hint)
-            is ChatInbound.History -> events.onHistory(f.turns)
+            // The conversation continues: the history stands in for a welcome, so nothing more is waited for.
+            is ChatInbound.History -> { events.onHistory(f.turns); sendHeld() }
             is ChatInbound.Action -> runAction(f)
             is ChatInbound.QuickReplies -> events.onQuickReplies(f.replies)
             ChatInbound.ConversationEnd -> {
@@ -600,6 +639,19 @@ internal class TextChatSession(
             is ChatInbound.Session -> events.onSession(f.id)
             ChatInbound.Ignored -> Unit
         }
+    }
+
+    /** A start marker, or a turn's first words. One still open is over: its end marker never came. */
+    private fun turnStarted(marked: Boolean) {
+        if (inTurn) events.onAgentTurnEnd()
+        inTurn = true
+        events.onAgentTurnStart(opening = marked && holding)
+    }
+
+    /** An end marker. On its own, with no turn open, it is no turn of the agent's: it says the opening is over. */
+    private fun turnEnded() {
+        if (inTurn) { inTurn = false; events.onAgentTurnEnd() }
+        sendHeld()
     }
 
     /** Through the SDK's runner, answered within 6 s on every path: the runtime is blocked on it. */
@@ -625,6 +677,8 @@ internal class TextChatSession(
         const val CALL_TYPE = "text_chat"
         /** Lines held while offline; a customer does not type more than this into a chat that cannot answer. */
         const val OUTBOX_MAX = 20
+        /** The longest, from the open, that the customer's lines wait for the agent's opening before they go anyway. */
+        const val OPENING_WAIT_MS = 2_000L
         /** Graine ended the conversation itself, idle (`idle_timeout`): no reconnect follows (contract/DESIGN.md "How long a conversation lasts"). */
         const val CLOSE_IDLE = 4408
         /** Graine ended the conversation itself, at the session's time limit: no reconnect follows. */
@@ -671,6 +725,8 @@ internal class ChatTranscript(private val cap: Int = MAX_LINES) {
     private val marked = LinkedHashSet<String>()
     /** A marker row whose turn has not come yet: the next turn added takes it. */
     private var markNext = false
+    /** The agent's open turn is the connection's opening: nothing the customer says cuts it ([agentTurnStart]). */
+    private var inOpening = false
 
     /**
      * The chat's current session: this connection's, from the server's
@@ -683,6 +739,8 @@ internal class ChatTranscript(private val cap: Int = MAX_LINES) {
     private var stamping = false
     /** Those turns, by id: the lines waiting at the open, and every turn said before the frame. */
     private val unstamped = LinkedHashSet<String>()
+    /** A connection is open: a line held on it is said in its session; one typed with none, in the next one's. */
+    private var connected = false
 
     /** The conversation as drawn: a turn that has begun with neither words nor a component yet is not a turn, it is [typing]. */
     val lines: List<GraineChatTurn> get() = list.filter { it.text.isNotEmpty() || it.component != null }
@@ -699,39 +757,64 @@ internal class ChatTranscript(private val cap: Int = MAX_LINES) {
 
     /** The agent is working on a reply: the customer is waiting on one, or a turn has begun with no words yet. */
     val typing: Boolean get() = awaitingUntil != null ||
-        list.lastOrNull()?.let { it.role == Role.AGENT && it.live && it.text.isEmpty() && it.component == null } == true
+        liveAgent()?.let { it.text.isEmpty() && it.component == null } == true
 
     /** The agent's turn is open: words arriving now go into it rather than starting a new one. */
-    val agentLive: Boolean get() = list.lastOrNull()?.let { it.role == Role.AGENT && it.live } == true
+    val agentLive: Boolean get() = liveAgent() != null
 
-    /** The customer's line. Whatever the agent was writing is finished: they have moved on. Returns the turn's id. */
+    /** The agent's open turn: the last line, or the opening drawn above the lines still waiting to go out. */
+    private fun liveAgentIndex(): Int = list.indexOfLast { it.role == Role.AGENT && it.live }
+
+    private fun liveAgent(): GraineChatTurn? = liveAgentIndex().takeIf { it >= 0 }?.let { list[it] }
+
+    /** The customer's line. Sent, it finishes whatever the agent was writing: they have moved on. Returns the turn's id. */
     fun customer(text: String, now: Long, wallMs: Long = now, delivery: GraineChatTurn.Delivery = GraineChatTurn.Delivery.SENT): String {
-        closeLive()
-        // Said on the connection: its session. Waiting for one: the session of the connection that sends it.
+        // Not a line that waits: it has reached nobody yet. Nor the opening, which answers no line: it carries on above
+        // this one, whole, also when it takes longer than its wait.
+        if (delivery == GraineChatTurn.Delivery.SENT && !inOpening && list.lastOrNull()?.let { it.role == Role.AGENT && it.live } == true) closeLive()
+        // Said on the connection, held or not: its session. Waiting for one: the session of the connection that sends it.
         val turn = GraineChatTurn(take(), Role.CUSTOMER, text, java.util.Date(wallMs), delivery,
-            session = if (delivery == GraineChatTurn.Delivery.SENT) session else null)
+            session = if (connected || delivery == GraineChatTurn.Delivery.SENT) session else null)
         add(turn)
-        awaitingUntil = now + Widgets.AWAITING_REPLY_MS
+        // A line that waits is owed no reply until it goes ([waitingSent]).
+        if (delivery == GraineChatTurn.Delivery.SENT) awaitingUntil = now + Widgets.AWAITING_REPLY_MS
         return turn.id
     }
 
-    /** A turn began. True when the agent spoke first — not in answer to the customer's last line. */
-    fun agentTurnStart(wallMs: Long): Boolean {
+    /**
+     * A turn began. True when the agent spoke first — not in answer to the customer's last line.
+     *
+     * A turn that begins while the customer's last lines have not gone out yet (held for the agent's opening) was said
+     * before Graine had them: it is drawn ABOVE them, never as their answer. [opening]: it is the connection's opening.
+     */
+    fun agentTurnStart(wallMs: Long, opening: Boolean = false): Boolean {
         closeLive()
+        inOpening = opening
         firstTurn()
-        val volunteered = list.lastOrNull()?.role != Role.CUSTOMER
-        add(GraineChatTurn(take(), Role.AGENT, "", java.util.Date(wallMs), proactive = volunteered, live = true, session = session))
+        val waiting = waitingRun()
+        val volunteered = waiting >= 0 || list.lastOrNull()?.role != Role.CUSTOMER
+        val turn = GraineChatTurn(take(), Role.AGENT, "", java.util.Date(wallMs), proactive = volunteered, live = true, session = session)
+        if (waiting >= 0) insert(waiting, turn) else add(turn)
         return volunteered
     }
 
     /** Words for the live turn — a turn that somehow had no start begins here. */
     fun agentWords(text: String, wallMs: Long) {
         if (text.isEmpty()) return
-        val last = list.lastOrNull()
-        if (last == null || last.role != Role.AGENT || !last.live) agentTurnStart(wallMs)
-        val i = list.size - 1
+        if (liveAgentIndex() < 0) agentTurnStart(wallMs)
+        val i = liveAgentIndex()
         list[i] = list[i].copy(text = list[i].text + text)
-        awaitingUntil = null
+        if (answers(i)) awaitingUntil = null
+    }
+
+    /** What the agent says in the turn at [i] is the reply the customer waits for — not its opening, above lines that went out since. */
+    private fun answers(i: Int): Boolean = list.indexOfLast { it.role == Role.CUSTOMER && it.delivery == GraineChatTurn.Delivery.SENT } < i
+
+    /** Where the run of the customer's lines still waiting to go out begins, at the end of the conversation; -1 when there is none. */
+    private fun waitingRun(): Int {
+        var i = list.size
+        while (i > 0 && list[i - 1].role == Role.CUSTOMER && list[i - 1].delivery == GraineChatTurn.Delivery.SENDING) i--
+        return if (i < list.size) i else -1
     }
 
     /** The turn's words are complete: the bubble is solid; an empty one (markers alone) is dropped. */
@@ -740,18 +823,27 @@ internal class ChatTranscript(private val cap: Int = MAX_LINES) {
     /**
      * A component the agent drew: it belongs to the agent's turn in answer to
      * the customer's last line — or, when the agent has not said anything
-     * since, to a turn of its own. The first thing the agent sends in a new
-     * conversation is a turn of its own: the turns above it are another's.
+     * since, to a turn of its own: above the lines that have not gone out yet,
+     * as its words would be ([agentTurnStart]). The first thing the agent
+     * sends in a new conversation is a turn of its own: the turns above it are
+     * another's.
      */
     fun component(c: GraineComponent, wallMs: Long) {
         val fresh = firstTurn()
+        val live = liveAgentIndex()
         val i = list.indexOfLast { it.role == Role.AGENT }
         val lastCustomer = list.indexOfLast { it.role == Role.CUSTOMER }
-        if (!fresh && i >= 0 && i > lastCustomer) {
+        if (!fresh && live >= 0) {
+            // The agent's open turn — the opening above the customer's lines included.
+            list[live] = list[live].copy(component = c)
+            if (!answers(live)) return
+        } else if (!fresh && i >= 0 && i > lastCustomer) {
             list[i] = list[i].copy(component = c)
         } else {
-            val proactive = list.lastOrNull()?.role != Role.CUSTOMER
-            add(GraineChatTurn(take(), Role.AGENT, "", java.util.Date(wallMs), proactive = proactive, component = c, session = session))
+            val waiting = waitingRun()
+            val proactive = waiting >= 0 || list.lastOrNull()?.role != Role.CUSTOMER
+            val turn = GraineChatTurn(take(), Role.AGENT, "", java.util.Date(wallMs), proactive = proactive, component = c, session = session)
+            if (waiting >= 0) insert(waiting, turn) else add(turn)
         }
         awaitingUntil = null
     }
@@ -761,6 +853,17 @@ internal class ChatTranscript(private val cap: Int = MAX_LINES) {
         var changed = false
         for (i in list.indices) if (list[i].role == Role.CUSTOMER && list[i].delivery == from) { list[i] = list[i].copy(delivery = to); changed = true }
         return changed
+    }
+
+    /**
+     * The customer's waiting lines went out: sent, and their reply is waited for from now. Like any line that goes out
+     * they end what the agent was writing, the opening aside ([customer]). False when none waited.
+     */
+    fun waitingSent(now: Long): Boolean {
+        if (!deliver(GraineChatTurn.Delivery.SENDING, GraineChatTurn.Delivery.SENT)) return false
+        if (!inOpening) closeLive()
+        awaitingUntil = now + Widgets.AWAITING_REPLY_MS
+        return true
     }
 
     /**
@@ -781,10 +884,22 @@ internal class ChatTranscript(private val cap: Int = MAX_LINES) {
         return list.map { it.text }
     }
 
-    /** The conversation dropped: no line is still being written. */
-    fun disconnected() {
+    /** The agent ended the conversation, on a connection still open: no line is being written, and no reply is waited for. */
+    fun conversationEnded() {
         closeLive()
         awaitingUntil = null
+    }
+
+    /**
+     * The connection went: no line is still being written, and one that never went out on it is said in the session of
+     * the connection that sends it.
+     */
+    fun disconnected() {
+        conversationEnded()
+        connected = false
+        for (i in list.indices) if (list[i].role == Role.CUSTOMER && list[i].delivery != GraineChatTurn.Delivery.SENT && list[i].session != null) {
+            list[i] = list[i].copy(session = null)
+        }
     }
 
     /** Every line goes, and the marker rows between them. */
@@ -804,6 +919,7 @@ internal class ChatTranscript(private val cap: Int = MAX_LINES) {
         settledAtOpen = list.filter { it.delivery == GraineChatTurn.Delivery.SENT && !it.live }.map { it.id }.toSet()
         firstTurnDue = true
         // A new connection: its session is its own, unknown until its frame comes. What waited goes on it.
+        connected = true
         session = null
         stamping = true
         unstamped.clear()
@@ -900,12 +1016,22 @@ internal class ChatTranscript(private val cap: Int = MAX_LINES) {
     }
 
     private fun closeLive() {
+        inOpening = false
         val i = list.indexOfLast { it.live }
         if (i < 0) return
         if (list[i].text.isBlank() && list[i].component == null) {
             // A turn that said nothing is dropped: a marker row before it goes before whatever comes next.
             if (marked.remove(list.removeAt(i).id)) markAt(i)
         } else list[i] = list[i].copy(live = false)
+    }
+
+    /** As [add], at [index]: a marker row drawn before the turn there is now drawn before this one. */
+    private fun insert(index: Int, turn: GraineChatTurn) {
+        val movedMark = index < list.size && marked.remove(list[index].id)
+        list.add(index, turn)
+        if (movedMark || markNext) { marked.add(turn.id); markNext = false }
+        if (stamping && turn.session == null && !turn.restored) unstamped.add(turn.id)
+        while (list.size > cap) list.removeAt(0).id.let { marked.remove(it); unstamped.remove(it) }
     }
 
     private fun add(turn: GraineChatTurn) {

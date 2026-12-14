@@ -16,7 +16,8 @@
  *                                    target), named after its project.
  *
  *   ./gradlew publishToMavenLocal    into ~/.m2, for an app built on this machine
- *   ./gradlew mavenCentralBundle     every module's publications, signed, staged and zipped
+ *   ./gradlew mavenCentralBundle     the publications of every module at this release's
+ *                                    version (GRAINE_VERSION), signed, staged and zipped
  *                                    as build/central/central-bundle.zip; uploaded by
  *                                    sdk/scripts/publish-maven-central.sh
  *
@@ -137,10 +138,18 @@ if ("mavenCentralBundle" !in rootProject.tasks.names) {
     val bundleDir = rootProject.layout.buildDirectory.dir("central")
     val zip = rootProject.tasks.register<Zip>("zipMavenCentralBundle") {
         description = "Zips every staged publication of this build in the Maven layout the Central Portal takes."
-        from(stagingDir) { exclude("**/maven-metadata.xml*") }
+        from(stagingDir) {
+            exclude("**/maven-metadata.xml*")
+            // Central counts every uploaded file towards a monthly limit, and asks for three beside each
+            // published one: a signature, an MD5 and a SHA-1 (central.sonatype.org/publish/requirements).
+            // Gradle also writes a SHA-256 and a SHA-512, and four checksums of every signature: six files
+            // in ten, which no app's build needs (a .module already carries its files' SHA-256 and SHA-512).
+            exclude("**/*.sha256", "**/*.sha512", "**/*.asc.md5", "**/*.asc.sha1")
+        }
         destinationDirectory.set(bundleDir)
         archiveFileName.set("central-bundle.zip")
         doFirst { checkStaged(stagingDir) }
+        doLast { checkBundle(archiveFile.get().asFile) }
     }
     // The bundle as uploaded, read by the leak guard every SDK package passes
     // (sdk/scripts/verify-native-package.mjs). The guard lives in the monorepo;
@@ -154,8 +163,16 @@ if ("mavenCentralBundle" !in rootProject.tasks.names) {
         doFirst { commandLine("node", guard.path, zip.get().archiveFile.get().asFile.path) }
     }
 }
+// A library that keeps an older version than the build's (the Compose helper, when its code did not change) is on Maven
+// Central already, and a version there is published once: the bundle leaves it out.
+val release = providers.gradleProperty("GRAINE_VERSION").orNull
+val inThisRelease = release == null || version.toString() == release
 val stageThisProject = tasks.named("publishAllPublicationsToCentralStagingRepository")
-rootProject.tasks.named("zipMavenCentralBundle") { dependsOn(stageThisProject) }
+val thisLibrary = "${project.name} stays at $version"
+rootProject.tasks.named("zipMavenCentralBundle") {
+    if (inThisRelease) dependsOn(stageThisProject)
+    else doFirst { logger.lifecycle("$thisLibrary: not in the bundle of $release") }
+}
 
 /**
  * What Central validates, checked before anything is uploaded: in every
@@ -191,4 +208,19 @@ fun checkStaged(root: File) {
                 (if (unsigned) "\nCentral rejects unsigned files: set signingInMemoryKey (and signingInMemoryKeyPassword) in ~/.gradle/gradle.properties." else ""),
         )
     }
+}
+
+/**
+ * The zip as it will be uploaded: every published file with its signature, MD5
+ * and SHA-1, and nothing else. Says how many files that is, because each one
+ * counts towards Central's monthly limit.
+ */
+fun checkBundle(bundle: File) {
+    val companion = Regex("""\.(asc|md5|sha1|sha256|sha512)$""")
+    val files = java.util.zip.ZipFile(bundle).use { zip -> zip.entries().asSequence().filterNot { it.isDirectory }.map { it.name }.toSet() }
+    val published = files.filterNot { companion.containsMatchIn(it) }
+    val wanted = published.flatMap { listOf(it, "$it.asc", "$it.md5", "$it.sha1") }.toSet()
+    val problems = (wanted - files).map { "missing: $it" } + (files - wanted).map { "not needed: $it" }
+    if (problems.isNotEmpty()) throw GradleException("The bundle is not what Central asks for:\n  " + problems.joinToString("\n  "))
+    logger.lifecycle("${bundle.name}: ${files.size} files (${published.size} published, each with a signature, an MD5 and a SHA-1)")
 }

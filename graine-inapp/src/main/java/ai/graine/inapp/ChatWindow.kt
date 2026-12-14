@@ -442,7 +442,7 @@ internal class ChatWindowView(
         capDp = (if (keyboardUp) VoiceBar.CHAT_LIST_MAX_TYPING else VoiceBar.CHAT_LIST_MAX).toDouble()
         if (!page) list.maxHeightPx = px(capDp) + floatingUnder()
         val chips = ChatLook.chips(s, chat.suggestions, pieces.starters, extras.quickReplies)
-        renderThread(sc, pieces, upcoming, callName, replying, chips, extras)
+        renderThread(sc, pieces, isOnline, upcoming, callName, replying, chips, extras)
         renderDocked(sc, chips)
         renderComposer(sc)
     }
@@ -721,7 +721,8 @@ internal class ChatWindowView(
     private var revealPosted = false
 
     private fun renderThread(
-        sc: ChatScene, pieces: ChatPieces, upcoming: List<UpcomingRow>, callName: String, typing: Boolean, chips: ChatLook.Chips, x: ChatExtras,
+        sc: ChatScene, pieces: ChatPieces, isOnline: Boolean, upcoming: List<UpcomingRow>, callName: String, typing: Boolean, chips: ChatLook.Chips,
+        x: ChatExtras,
     ) {
         val s = sc.s
         val d = s.density
@@ -756,7 +757,8 @@ internal class ChatWindowView(
             when (row) {
                 is ChatRows.Row.Day -> add(ThreadItem.Day(row, top("day")), "day")
                 is ChatRows.Row.Voice -> add(ThreadItem.Voice(row, top("voice")), "voice")
-                is ChatRows.Row.Turn -> add(ThreadItem.Bubble(row.turn, positions[i], revealShownFor(row.turn), top("bubble", positions[i])), "bubble")
+                is ChatRows.Row.Turn -> add(ThreadItem.Bubble(row.turn, positions[i], revealShownFor(row.turn),
+                    ChatLook.waitsForConnection(row.turn, isOnline), top("bubble", positions[i])), "bubble")
                 // The window places its own markers (ChatLook.freshAt): rows built without marks carry none.
                 is ChatRows.Row.NewConversation -> Unit
             }

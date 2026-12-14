@@ -272,6 +272,7 @@ class ClientTokensAgentTest {
         assertEquals(1, sockets.size)
         sockets.single().listener.onOpen("graine.embed.v1"); settle()
         assertTrue(g.chat.connected)
+        clock.advance(TextChatSession.OPENING_WAIT_MS) // no welcome came: the waiting line goes
         assertTrue(sockets.single().sent.any { it.contains("Hello") })
         assertEquals(GraineChatTurn.Delivery.SENT, g.chat.messages.single().delivery)
     }

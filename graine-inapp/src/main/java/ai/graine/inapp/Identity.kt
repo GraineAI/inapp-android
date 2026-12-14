@@ -27,6 +27,7 @@ import java.util.UUID
 data class SessionIdentity(
     /** A trait name: `user_id`, `email`, `phone` or a custom one such as `patient_id`. */
     val field: String,
+    /** 1–10, default 2. */
     val devicesPerUser: Int,
 )
 
@@ -150,7 +151,7 @@ internal object IdentityRules {
     /** The session's identity block; null when it is absent (an older server). A field that cannot be one is the default. */
     fun parse(raw: Any?): SessionIdentity? {
         val o = raw as? JSONObject ?: return null
-        val devices = Js.finite(o.opt("devicesPerUser"))?.let { Math.round(it).toInt() }?.coerceIn(1, 5) ?: 2
+        val devices = Js.finite(o.opt("devicesPerUser"))?.let { Math.round(it).toInt() }?.coerceIn(1, 10) ?: 2
         return SessionIdentity(field(o.opt("field")) ?: DEFAULT_FIELD, devices)
     }
 
@@ -172,6 +173,10 @@ internal object IdentityRules {
 
     /** A short one-way name for anything that must be compared without being kept. */
     fun fingerprint(value: String): String = sha16(value)
+
+    /** Who an agent has signed in on this install, as it is kept across launches ([DeviceStore.signedIn]): one-way, never the value. */
+    fun signedInKey(field: String, value: String): String =
+        sha16("graine:signed-in:v1\n" + field + "\n" + (normalisedValue(field, value) ?: value))
 
     /**
      * Whether [after] names the user [before] named (APP-IDENTITY.md §1.3):
@@ -342,6 +347,35 @@ internal class DeviceStore(private val file: File?) {
 
     private fun registrationKey(owner: String?): String = if (owner.isNullOrEmpty()) KEY_REGISTERED else "$KEY_REGISTERED.$owner"
 
+    /**
+     * WHO THIS AGENT ([owner]) LAST SIGNED IN ON THIS INSTALL ([IdentityRules.signedInKey]: one-way, never the value),
+     * kept across launches. The SDK holds the identity in memory for one launch; this is how a user who left while the
+     * app was closed — it restarted between their sign-out and the next sign-in, or their sign-out never got through —
+     * is still signed out once the app says who is signed in now. Null: nobody.
+     */
+    @Synchronized
+    fun signedIn(owner: String): String? = get("$KEY_SIGNED_IN.$owner")
+
+    @Synchronized
+    fun setSignedIn(owner: String, key: String?) = put("$KEY_SIGNED_IN.$owner", key)
+
+    /** A sign-out of this install that Graine has not answered yet, for agent [owner]: sent again at every launch until it is. */
+    @Synchronized
+    fun signOutOwed(owner: String): Boolean = get("$KEY_SIGN_OUT_OWED.$owner") == "1"
+
+    @Synchronized
+    fun setSignOutOwed(owner: String, owed: Boolean) = put("$KEY_SIGN_OUT_OWED.$owner", if (owed) "1" else null)
+
+    /**
+     * The app said nobody is signed in, to agent [owner], before its session had come — in this launch or the last one
+     * that said anything: with no session there is no sign-out to send yet, and the app may be closed before there is.
+     */
+    @Synchronized
+    fun saidNobody(owner: String): Boolean = get("$KEY_SAID_NOBODY.$owner") == "1"
+
+    @Synchronized
+    fun setSaidNobody(owner: String, said: Boolean) { if (said != saidNobody(owner)) put("$KEY_SAID_NOBODY.$owner", if (said) "1" else null) }
+
     private fun memoryList(): JSONArray = runCatching { JSONArray(get(KEY_MEMORY) ?: "[]") }.getOrNull() ?: JSONArray()
 
     companion object {
@@ -351,6 +385,9 @@ internal class DeviceStore(private val file: File?) {
         private const val KEY_REGISTERED = "registered"
         private const val KEY_DEBUG_TOKEN = "debugToken"
         private const val KEY_DEBUG_TOKEN_LOGGED = "debugTokenLogged"
+        private const val KEY_SIGNED_IN = "signedIn"
+        private const val KEY_SIGN_OUT_OWED = "signOutOwed"
+        private const val KEY_SAID_NOBODY = "saidNobody"
         const val MEMORY_CHOICES = 32
 
         @Volatile private var shared: DeviceStore? = null

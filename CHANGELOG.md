@@ -1,3 +1,32 @@
+## 0.15.7
+
+- **A user who signs out is signed out on this phone, even after the app restarts.** The SDK now keeps, one-way, who
+  each agent last signed in on this install. When your app next says who is signed in — `identify(...)` with someone
+  else, or `identify(null)` — the user who left is signed out then, so the phone is no longer rung for their booked
+  calls, even when the app was closed in between. A sign-out that got no answer (no network) is sent again when the app
+  comes to the front, a few times while it stays open, and at the next launch. Call `identify(null)` when a user signs
+  out, and `identify(...)` or `identify(null)` at every launch.
+- **The next user's device registration waits for the last user's sign-out**, so the phone is rung for the new user
+  from the start.
+- **A user who signs out and back in is rung again straight away.** Signing out takes the user's link off the phone, and
+  the SDK now puts it back whenever they return: the same user, one who is back before the sign-out was answered, and
+  for every agent of an app with several. Until now that could wait for the next day's registration.
+- **`identify(null)` counts without a network.** Said before the agent's settings had loaded, with the app closed after
+  it, it is kept: the user is signed out at the next launch that reaches Graine.
+- **One user's calls never show for the next.** `scheduledCalls` asked for one user answers for whoever is signed in
+  when it comes back. `chat.upcomingCalls` empties the moment the user changes, and fills with the new user's calls. A
+  call the last user missed goes with them: the notification, the call screen, and what your app shows of it, which
+  hears the new `GraineCallListener.onMissedCallCleared(callId)`.
+- **The agent's welcome comes first in the chat.** A message typed before the welcome is over, while the chat connects
+  or just after, waits for it, at most 2 seconds, and goes right after it: the welcome is drawn above the message, never
+  under it as if it answered it. The same holds each time the chat reconnects.
+- **A busy moment adds no connections.** When Graine answers the chat's ticket with 429 (busy), the chat no longer
+  tries another way in, which was refused as well: that try fails, and the chat asks again on its usual back-off.
+- **`devicesPerUser` is the number set in the dashboard.** An agent set to 6 to 10 devices per user was read as 5. Only
+  the number your app reads was wrong: how many devices a user has is decided by Graine.
+- Nothing else to change in your app. `inapp-android-rtc` moves to 0.15.7 beside it: the two always share a version.
+  Update both together.
+
 ## 0.15.6
 
 - **A WebRTC call to a server that is slow to answer connects, instead of continuing on the standard connection.** A

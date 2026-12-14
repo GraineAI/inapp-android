@@ -77,8 +77,11 @@ internal sealed class ThreadItem {
     /** "Disconnected · new conversation", before the turn [before] (its id, or "end" when no bubble follows yet). */
     data class Fresh(val before: String, override val top: Int) : ThreadItem() { override val key get() = "fresh-$before" }
     data class Voice(val row: ChatRows.Row.Voice, override val top: Int) : ThreadItem() { override val key get() = row.id }
-    /** A message at its place in its group; [shown] the characters of a reply still being revealed, null for all of it. */
-    data class Bubble(val turn: GraineChatTurn, val position: String, val shown: Int?, override val top: Int) : ThreadItem() {
+    /**
+     * A message at its place in its group; [shown] the characters of a reply still being revealed, null for all of it;
+     * [offline] one waiting with no connection to go on, which says so under it.
+     */
+    data class Bubble(val turn: GraineChatTurn, val position: String, val shown: Int?, val offline: Boolean, override val top: Int) : ThreadItem() {
         override val key get() = "turn-" + turn.id
     }
     data class Replies(val replies: List<GraineQuickReply>, override val top: Int) : ThreadItem() { override val key get() = "replies" }
@@ -900,7 +903,7 @@ internal class BubbleRow(context: Context) : LinearLayout(context) {
         words.isFocusable = true
         words.isClickable = true
         words.isLongClickable = true
-        // Provisional: the agent's words still arriving; a message waiting for the connection.
+        // Provisional: the agent's words still arriving; a message waiting to go.
         val waiting = customer && m.delivery == GraineChatTurn.Delivery.SENDING
         failed = customer && m.delivery == GraineChatTurn.Delivery.FAILED
         box.alpha = when {
@@ -951,7 +954,8 @@ internal class BubbleRow(context: Context) : LinearLayout(context) {
             (inside.layoutParams as LayoutParams).topMargin = px(ChatLook.TIME_INSIDE_GAP)
         } else inside.visibility = GONE
 
-        // Under the bubble: not sent (a tap retries), waiting, or the time below.
+        // Under the bubble: not sent (a tap retries), waiting for a connection, or the time below — all that one waiting
+        // for the agent's opening on a connected chat shows, beside its look.
         val belowTime = place == "below"
         when {
             failed -> {
@@ -965,7 +969,7 @@ internal class BubbleRow(context: Context) : LinearLayout(context) {
                 Themed.face(underText, t.font.body, t.font.weights.strong, host.agent)
                 underTick.visibility = GONE
             }
-            waiting -> {
+            item.offline -> {
                 under.visibility = VISIBLE
                 underIcon.visibility = GONE
                 underText.text = if (belowTime) "$clock · ${ChatLook.WAITING}" else ChatLook.WAITING

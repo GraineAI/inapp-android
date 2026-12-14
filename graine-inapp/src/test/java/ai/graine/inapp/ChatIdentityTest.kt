@@ -219,6 +219,8 @@ class ChatIdentityTest {
 
         val next = sockets.last()
         next.listener.onOpen("graine.embed.v1"); settle()
+        assertFalse("held for the agent's opening", next.sent.any { it.contains("I need help with my order") })
+        clock.advance(TextChatSession.OPENING_WAIT_MS)
         assertTrue("sent on the user's connection", next.sent.any { it.contains("I need help with my order") })
         assertEquals(GraineChatTurn.Delivery.SENT, g.chat.messages.single().delivery)
     }

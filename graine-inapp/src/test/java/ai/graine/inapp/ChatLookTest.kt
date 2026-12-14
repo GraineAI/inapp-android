@@ -197,6 +197,16 @@ class ChatLookTest {
         assertNull(ChatLook.tick(ticks.copy(ticks = false), customer = true, delivery = GraineChatTurn.Delivery.SENT))
     }
 
+    @Test fun aWaitingMessageBlamesTheConnectionOnlyWhenThereIsNone() {
+        fun turn(role: Role, delivery: GraineChatTurn.Delivery) = GraineChatTurn("t1", role, "x", Date(0), delivery)
+        val waiting = turn(Role.CUSTOMER, GraineChatTurn.Delivery.SENDING)
+        assertTrue(ChatLook.waitsForConnection(waiting, online = false))
+        assertFalse("on a connected chat it waits for the agent's opening", ChatLook.waitsForConnection(waiting, online = true))
+        assertFalse(ChatLook.waitsForConnection(turn(Role.CUSTOMER, GraineChatTurn.Delivery.SENT), online = false))
+        assertFalse(ChatLook.waitsForConnection(turn(Role.CUSTOMER, GraineChatTurn.Delivery.FAILED), online = false))
+        assertFalse(ChatLook.waitsForConnection(turn(Role.AGENT, GraineChatTurn.Delivery.SENT), online = false))
+    }
+
     @Test fun eachBubbleIsOneElementToAScreenReader() {
         assertEquals("Asha: Hello there, 9:41", ChatLook.spoken("Asha", false, "Hello there", "9:41", GraineChatTurn.Delivery.SENT))
         assertEquals("You: Hi, waiting to send", ChatLook.spoken("Asha", true, "Hi", null, GraineChatTurn.Delivery.SENDING))

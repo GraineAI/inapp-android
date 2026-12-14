@@ -85,7 +85,7 @@ internal object ChatLook {
     const val CODE_CORNERS = 4.0
     const val PARAGRAPH_GAP = 6.0
     const val MARKER_GAP = 8.0
-    /** A message still waiting for a connection. */
+    /** A message still waiting to go: for a connection, or for the agent's opening on one. */
     const val WAITING_ALPHA = 0.6f
 
     // ── words ──────────────────────────────────────────────────────────────
@@ -236,6 +236,13 @@ internal object ChatLook {
         if (!ChatRules.showsTime(ts.show, p)) return null
         return if (ts.style == "inside" && !bare) "inside" else "below"
     }
+
+    /**
+     * "[WAITING]" under a message that waits: only with no connection. On a connected chat it waits for the agent's
+     * opening, a moment, and its look alone says so (contract/DESIGN.md "The agent's opening first").
+     */
+    fun waitsForConnection(turn: GraineChatTurn, online: Boolean): Boolean =
+        !online && turn.role == Role.CUSTOMER && turn.delivery == GraineChatTurn.Delivery.SENDING
 
     /** The mark beside a customer's time, with ticks on: waiting, sent, not sent. Null: none. */
     fun tick(ts: ChatStyleTimestamps, customer: Boolean, delivery: GraineChatTurn.Delivery): String? {

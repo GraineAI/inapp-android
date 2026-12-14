@@ -34,7 +34,7 @@ class ChatTest {
         override fun onFailed(error: String) { log += "failed" }
         override fun onClosed(code: Int, error: String?, unsent: List<String>) { log += "closed:$code"; this.unsent = unsent }
         override fun onAgentWords(text: String) { log += "words:$text" }
-        override fun onAgentTurnStart() { log += "start" }
+        override fun onAgentTurnStart(opening: Boolean) { log += if (opening) "opening" else "start" }
         override fun onAgentTurnEnd() { log += "end" }
         override fun onWidget(widget: JSONObject) { widgets += widget; log += "widget" }
         override fun onWidgetPending(hint: JSONObject) { log += "pending" }
@@ -71,11 +71,15 @@ class ChatTest {
         return TextChatSession(config, deps, events, outbox)
     }
 
-    private fun open(s: TextChatSession = session()): TextChatSession {
+    /** Connected, the agent's opening still to come. */
+    private fun connect(s: TextChatSession = session()): TextChatSession {
         s.start(); sched.drain()
         listener!!.onOpen("graine.embed.v1"); sched.drain()
         return s
     }
+
+    /** Connected to an agent that opens with nothing, so its opening is over. */
+    private fun open(s: TextChatSession = session()): TextChatSession = connect(s).also { text("<end_of_stream>") }
 
     private fun frame(o: JSONObject) { listener!!.onText(o.toString()); sched.drain() }
     private fun text(data: String) = frame(JSONObject().put("type", "text").put("data", data))
@@ -122,6 +126,16 @@ class ChatTest {
         assertTrue(other.openedUrl!!.contains("?text_chat=1"))
     }
 
+    @Test fun aBusyTicketRouteFailsTheTryAndNeverOpensTheDirectSocket() {
+        // Capacity review, 10 Dec 2026: a 429 from the ticket route fell back to the direct socket, which a deployment
+        // requiring the ticket's proof refuses too — one more connection per try, exactly under load.
+        ticketReply = { HttpReply(429, """{"error":"Too many requests.","code":"rate_limited"}""") }
+        val s = session()
+        s.start(); sched.drain()
+        assertNull("no direct socket", openedUrl)
+        assertEquals(listOf("failed"), events.log)
+    }
+
     @Test fun onOpenTheInitTheScreenThenTheHeldLinesInOrder() {
         val s = session(outbox = listOf("left over from the last drop"))
         s.start(); sched.drain()
@@ -130,7 +144,11 @@ class ChatTest {
         sched.drain()
         assertTrue("nothing goes out before the socket opens", socket.sent.isEmpty())
         listener!!.onOpen(null); sched.drain()
+        assertEquals("the waiting lines wait for the agent's opening", listOf("init", "app_context"), socket.types())
+        // The welcome, said before Graine has them: they go once it is over, in order.
+        text("<beginning_of_stream>Hi! I'm Asha.<end_of_stream>")
         assertEquals(listOf("init", "app_context", "text", "text", "text"), socket.types())
+        events.log.retainAll { it == "open" }
         val init = socket.frames()[0]
         assertEquals("start", init.getString("event"))
         assertEquals("graine-android-sdk", init.getJSONObject("meta_data").getString("client"))
@@ -261,11 +279,168 @@ class ChatTest {
         s.start(); sched.drain()
         s.say("held")
         listener!!.onOpen(null); sched.drain()
+        sched.advance(TextChatSession.OPENING_WAIT_MS) // no opening came: what waited went out
         socket.closed = 0 // the socket is gone: the next line cannot be written
         s.say("never written"); sched.drain()
         listener!!.onClosed(1000, ""); sched.drain()
         assertEquals("closed:1000", events.log.last())
         assertEquals(listOf("never written"), events.unsent)
+    }
+
+    // ── the agent's opening first (contract/DESIGN.md) ──
+    // A client's app, 10 Dec 2026: "hello" typed as the chat opened came back with the welcome under it, as if the
+    // welcome answered it, then the reply.
+
+    @Test fun withNoOpeningTheWaitingLinesGoAfterTwoSeconds() {
+        val s = session(outbox = listOf("hello"))
+        s.start(); sched.drain()
+        listener!!.onOpen(null); sched.drain()
+        sched.advance(TextChatSession.OPENING_WAIT_MS - 1)
+        assertEquals(listOf("init", "app_context"), socket.types())
+        sched.advance(1)
+        assertEquals(listOf("init", "app_context", "text"), socket.types())
+        s.say("are you there?"); sched.drain()
+        assertEquals("then lines go as they are typed", listOf("init", "app_context", "text", "text"), socket.types())
+    }
+
+    @Test fun aHistoryStandsInForTheWelcomeAndTheWaitingLinesGoAtOnce() {
+        val s = session(outbox = listOf("hello"))
+        s.start(); sched.drain()
+        listener!!.onOpen(null); sched.drain()
+        frame(JSONObject().put("type", "history").put("turns", org.json.JSONArray()).put("continued", true))
+        assertEquals(listOf("init", "app_context", "text"), socket.types())
+    }
+
+    @Test fun aLineTypedWhileTheyWaitGoesAfterThemAndAnOpeningStillBeingWrittenWaitsTwoSeconds() {
+        val s = session(outbox = listOf("hello"))
+        s.start(); sched.drain()
+        listener!!.onOpen(null); sched.drain()
+        text("<beginning_of_stream>Hi! I'm ")
+        s.say("anyone?"); sched.drain()
+        assertEquals(listOf("init", "app_context"), socket.types())
+        sched.advance(TextChatSession.OPENING_WAIT_MS)
+        assertEquals(listOf("hello", "anyone?"), socket.frames().drop(2).map { it.getString("data") })
+    }
+
+    @Test fun aLineTypedJustAfterItConnectedWaitsForTheWelcomeToo() {
+        val s = connect()
+        s.say("hello"); sched.drain()
+        assertEquals("the welcome is still to come", listOf("init", "app_context"), socket.types())
+        text("<beginning_of_stream>")
+        text("Hi! I'm Asha.")
+        assertEquals("and is still being said", listOf("init", "app_context"), socket.types())
+        text("<end_of_stream>")
+        assertEquals(listOf("init", "app_context", "text"), socket.types())
+        s.say("where is my order?"); sched.drain()
+        assertEquals("then lines go as they are typed", listOf("hello", "where is my order?"), socket.frames().drop(2).map { it.getString("data") })
+    }
+
+    @Test fun anEndMarkerOnItsOwnSaysTheAgentOpensWithNothing() {
+        val s = connect(session(outbox = listOf("hello")))
+        s.say("anyone?"); sched.drain()
+        frame(JSONObject().put("type", "end_of_stream"))
+        assertEquals(listOf("hello", "anyone?"), socket.frames().drop(2).map { it.getString("data") })
+        assertEquals("not a turn of the agent's", listOf("open"), events.log)
+    }
+
+    @Test fun onlyATurnMarkedBeforeItIsOverIsTheOpening() {
+        connect()
+        text("Hi!"); text("<end_of_stream>")
+        assertEquals("words with no start marker promise no end: the customer's next line ends them", listOf("open", "start", "words:Hi!", "end"), events.log)
+        events.log.clear()
+        connect()
+        text("<beginning_of_stream>Hi!<end_of_stream>")
+        text("<beginning_of_stream>And another thing.")
+        assertEquals(listOf("open", "opening", "words:Hi!", "end", "start", "words:And another thing."), events.log)
+    }
+
+    @Test fun aComponentsSentenceWaitsItsTurnAndItsAnswerGoesAtOnce() {
+        val s = connect()
+        s.say("hello")
+        s.submitWidget("w1", mapOf("chosen" to "gold"), "I'll go with Gold."); sched.drain()
+        assertEquals(listOf("init", "app_context", "widget_result"), socket.types())
+        text("<end_of_stream>")
+        assertEquals(listOf("hello", "I'll go with Gold."), socket.frames().drop(3).map { it.getString("data") })
+    }
+
+    @Test fun withNothingTypedNothingGoesWhenTheOpeningIsOver() {
+        connect()
+        text("<beginning_of_stream>Hi!<end_of_stream>")
+        sched.advance(TextChatSession.OPENING_WAIT_MS)
+        assertEquals(listOf("init", "app_context"), socket.types())
+    }
+
+    @Test fun aLineStillWaitingWhenTheConnectionDropsIsHandedBack() {
+        val s = connect()
+        s.say("hello"); sched.drain()
+        listener!!.onClosed(1006, ""); sched.drain()
+        assertEquals(listOf("hello"), events.unsent)
+        sched.advance(TextChatSession.OPENING_WAIT_MS)
+        assertTrue("and never goes out on the connection that dropped", socket.types().none { it == "text" })
+    }
+
+    @Test fun anOpeningSaidBeforeTheWaitingLinesWentIsDrawnAboveThem() {
+        val t = ChatTranscript()
+        t.customer("hello", 0, delivery = GraineChatTurn.Delivery.SENDING)
+        t.opened()
+        assertTrue("the opening is the agent's own, not an answer", t.agentTurnStart(1))
+        t.agentWords("Hi! I'm Asha.", 1)
+        t.agentTurnEnd()
+        assertEquals(listOf("Hi! I'm Asha.", "hello"), t.lines.map { it.text })
+        t.deliver(GraineChatTurn.Delivery.SENDING, GraineChatTurn.Delivery.SENT)
+        assertFalse("the reply answers the line", t.agentTurnStart(2))
+        t.agentWords("How can I help with your order?", 2)
+        t.agentTurnEnd()
+        assertEquals(listOf("Hi! I'm Asha.", "hello", "How can I help with your order?"), t.lines.map { it.text })
+    }
+
+    @Test fun aLineTypedWhileTheOpeningIsWrittenLeavesItWhole() {
+        val t = ChatTranscript()
+        t.customer("hello", 0, delivery = GraineChatTurn.Delivery.SENDING)
+        t.opened()
+        t.agentTurnStart(1)
+        t.agentWords("Hi! ", 1)
+        t.customer("anyone there?", 2, delivery = GraineChatTurn.Delivery.SENDING)
+        assertTrue("the opening is still being written", t.agentLive)
+        t.agentWords("I'm Asha.", 3)
+        t.agentTurnEnd()
+        assertEquals(listOf("Hi! I'm Asha.", "hello", "anyone there?"), t.lines.map { it.text })
+    }
+
+    @Test fun aLineTypedWhileTheWelcomeIsTheLastThingOnScreenLeavesItWhole() {
+        val t = ChatTranscript()
+        t.opened()
+        t.agentTurnStart(1)
+        t.agentWords("Hi! ", 1)
+        t.customer("hello", 2, delivery = GraineChatTurn.Delivery.SENDING)
+        t.agentWords("I'm Asha.", 3)
+        t.agentTurnEnd()
+        assertEquals("one welcome, not two halves", listOf("Hi! I'm Asha.", "hello"), t.lines.map { it.text })
+        // Sent, a line still ends what the agent was writing: the customer moved on.
+        t.deliver(GraineChatTurn.Delivery.SENDING, GraineChatTurn.Delivery.SENT)
+        t.agentTurnStart(4)
+        t.agentWords("Let me check", 4)
+        t.customer("never mind", 5)
+        assertFalse(t.agentLive)
+    }
+
+    @Test fun anOpeningThatIsAComponentIsDrawnAboveTheWaitingLinesToo() {
+        val t = ChatTranscript()
+        t.customer("hello", 0, delivery = GraineChatTurn.Delivery.SENDING)
+        t.opened()
+        t.component(GraineWidget.adopt(JSONObject().put("widget_id", "plans:1").put("kind", "choices"), "https://www.graine.ai")!!, 1)
+        assertEquals(listOf(Role.AGENT, Role.CUSTOMER), t.lines.map { it.role })
+        assertTrue(t.lines.first().proactive)
+    }
+
+    @Test fun aTurnAfterTheLinesWentIsTheirAnswerAndStaysUnderThem() {
+        val t = ChatTranscript()
+        t.customer("hello", 0, delivery = GraineChatTurn.Delivery.SENDING)
+        t.opened()
+        t.deliver(GraineChatTurn.Delivery.SENDING, GraineChatTurn.Delivery.SENT)
+        assertFalse(t.agentTurnStart(1))
+        t.agentWords("Hi! How can I help?", 1)
+        assertEquals(listOf("hello", "Hi! How can I help?"), t.lines.map { it.text })
     }
 
     @Test fun aSocketThatNeverOpensFailsInFifteenSeconds() {

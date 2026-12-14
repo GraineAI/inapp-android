@@ -265,11 +265,12 @@ class ChatWindowTest {
         return g
     }
 
-    /** An agent's chat, open on its socket. */
+    /** An agent's chat, open on its socket, the agent's opening over (it opens with nothing): what the customer says goes at once. */
     private fun open(): GraineInApp {
         val g = agent()
         g.chat.connect(); settle()
         sockets.last().listener.onOpen("graine.embed.v1"); settle()
+        sockets.last().listener.onText("""{"type":"text","data":"<end_of_stream>"}"""); settle()
         return g
     }
 

@@ -16,6 +16,8 @@ import java.util.concurrent.Executor
  */
 internal object AppShared {
     private val agents = LinkedHashMap<String, GraineInApp>()
+    /** identify() was called in this process — with someone or with null: only then has the app said who is signed in now (GraineInApp.settleSignIn). */
+    @Volatile var identifiedThisLaunch = false
 
     /** An agent's name as it is kept: trimmed, and the default one when there is none. */
     fun key(name: String): String = name.trim().ifEmpty { GraineInApp.DEFAULT }
@@ -129,6 +131,7 @@ internal object AppShared {
     fun reset() {
         synchronized(agents) { agents.clear() }
         traits = null
+        identifiedThisLaunch = false
         memory = null
         memoryFor = null
         screen = null

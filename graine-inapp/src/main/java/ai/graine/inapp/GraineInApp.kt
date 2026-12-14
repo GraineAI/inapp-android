@@ -551,6 +551,8 @@ class GraineInApp private constructor(
         val fields = AppShared.all().let { if (this in it) it else it + this }.map { it.identityField() }
         proofs.user.identify(next, identityToken, IdentityRules.sameUser(AppShared.traits, next, fields))
         AppShared.traits = next
+        // The app has said who is signed in now — someone, or nobody (settleSignIn).
+        AppShared.identifiedThisLaunch = true
         var anotherUser = false
         for (g in agentsWith(this)) anotherUser = g.applyIdentity(next, memory) || anotherUser
         // An agent made later starts with this user and the choice made for them; another user's is not theirs.
@@ -575,7 +577,10 @@ class GraineInApp private constructor(
             registeredWithoutToken = null
             // Someone else, or nobody: the last user's device binding is theirs, not the next user's — released with
             // their own server token.
-            if (before != null) signOut(before, tokenBefore)
+            if (before != null) {
+                signOut(before, tokenBefore)
+                missedCallGoes()
+            }
             // That token speaks for the user before: let go of, and a fresh one asked for — before the chat connects again
             // for whoever is identified now, so its ticket waits for theirs (ClientTokens.renew).
             clientTokens.renew()
@@ -584,11 +589,116 @@ class GraineInApp private constructor(
             // chat that is wanted connects again at once as the new identity.
             if (chatLazy.isInitialized()) chat.identityChanged()
         }
+        // Who is signed in now, kept for the next launch — and a user signed in before a restart who is not the one now.
+        settleSignIn()
         announceVariables()
         announceIdentity()
         scheduleContext()
         if (after != null && (after != before || memory != null)) registerDevice()
         return another
+    }
+
+    // ── who is signed in, across launches ───────────────────────────────────
+
+    /** A sign-out of this install is on its way: this agent's device registration waits for it ([registerDevice]). Main thread. */
+    private var signingOut = false
+
+    /**
+     * WHO IS SIGNED IN, KEPT ACROSS LAUNCHES ([DeviceStore.signedIn]). Once this launch's identify() has said who is
+     * signed in — someone, or nobody — and the session has named the trait, a user this agent signed in on the install
+     * before, in an earlier launch too, who is not the one identified now, is owed a sign-out; whoever is identified now
+     * is kept. Without it, a user who left while the app was closed (it restarted between their sign-out and the next
+     * sign-in), or whose sign-out never got through, stayed linked to the phone and kept being rung for their calls
+     * (a client's app, 10 Dec 2026). A launch where the app has not identified anyone yet signs nobody out — unless
+     * the launch before said nobody is signed in, and was closed before the session came ([DeviceStore.saidNobody]).
+     * Main thread.
+     */
+    private fun settleSignIn() {
+        val said = AppShared.identifiedThisLaunch
+        val field = identity.field()
+        if (field == null) {
+            // The trait is the session's: who the traits name is settled when it arrives. Nobody needs no trait, and the
+            // app may be closed before the session comes: kept for the launch that gets one.
+            if (said) runCatching { device.setSaidNobody(owner, identity.traitsNow() == null) }
+            return
+        }
+        if (!said && runCatching { device.saidNobody(owner) }.getOrNull() != true) return
+        runCatching { device.setSaidNobody(owner, false) }
+        val now = identity.value()?.let { IdentityRules.signedInKey(field, it) }
+        val kept = runCatching { device.signedIn(owner) }.getOrNull()
+        if (kept != null && kept != now) {
+            if (!signingOut) runCatching { device.setSignOutOwed(owner, true) }
+            missedCallGoes()
+        }
+        runCatching { device.setSignedIn(owner, now) }
+        sendOwedSignOut()
+    }
+
+    /** The user who left takes the call they missed with them: its notification, and what the app shows of it. */
+    private fun missedCallGoes() {
+        AppShared.callsIfMade()?.userLeft(this) ?: GraineCalls.forgetMissed(application)
+    }
+
+    /**
+     * The sign-out owed for this install, if any — for whoever was signed in on it, as the user who left is known only
+     * one-way after a restart — unless one is on its way already. Owed until Graine answers ([signOutAnswered]).
+     */
+    private fun sendOwedSignOut() {
+        if (signingOut || runCatching { device.signOutOwed(owner) }.getOrNull() != true) return
+        signingOut = true
+        // It takes every user's links off this phone, whichever agent made them.
+        for (g in agentsWith(this)) g.forgetRegistration()
+        val body = org.json.JSONObject()
+        runCatching { device.installId() }.getOrNull()?.let { body.put("installId", it) }
+        request(EmbedApi.SIGNOUT, body, retries = HostedOutcomes.RETRY_DELAYS_MS) { r -> signOutAnswered(r, wholeInstall = true) }
+    }
+
+    /**
+     * A sign-out still owed, or one said before the settings ever came, while the app runs: sent now — the app came to
+     * the front, or the wait after a try nobody answered is over ([OWED_AGAIN_MS]). Without it a user who signed out
+     * with no network was rung for their calls until the app's next launch. Main thread.
+     */
+    private fun signOutStillOwed() {
+        if (signingOut || runCatching { device.signOutOwed(owner) || device.saidNobody(owner) }.getOrNull() != true) return
+        // With no settings yet they are asked for, and who left is settled as they come.
+        if (session == null) loadSession { } else sendOwedSignOut()
+    }
+
+    /** How many tries in a row of an owed sign-out nobody answered, while the app runs. Main thread. */
+    private var owedTries = 0
+
+    /**
+     * Graine answered a sign-out, or never did. Answered — taken, or refused for good — it is no longer owed; with no
+     * answer it is sent again while the app runs ([signOutStillOwed]), and at its next launch. Whoever is signed in now
+     * is registered, as their links may have gone with it ([forgetRegistration]): by this agent, and after one for the
+     * whole install by every agent — one that registered while it was on its way, too. Main thread.
+     */
+    private fun signOutAnswered(r: EmbedReply, wholeInstall: Boolean) {
+        signingOut = false
+        val failed = r as? EmbedReply.Failed
+        if (failed == null || !HostedOutcomes.retryable(failed)) {
+            runCatching { device.setSignOutOwed(owner, false) }
+            owedTries = 0
+        } else OWED_AGAIN_MS.getOrNull(owedTries++)?.let { wait -> main.postDelayed({ signOutStillOwed() }, wait) }
+        for (g in if (wholeInstall) agentsWith(this) else listOf(this)) {
+            if (wholeInstall) g.forgetRegistration()
+            if (g.identity.value() != null) g.registerDevice()
+        }
+    }
+
+    /**
+     * A sign-out is on its way, and takes this agent's links off the phone: the registration that made them is
+     * remembered no more — nor is one still to be answered ([registrations]) — so the next one is made whoever signs
+     * in. Without it the same user, signed out and back in within a day, was never linked again: their calls did not
+     * ring on this phone until the next day's registration.
+     */
+    private fun forgetRegistration() {
+        registrations++
+        registering = null
+        runCatching {
+            device.registered(null, 0L, owner)
+            if (name == DEFAULT) device.registered(null, 0L)
+        }
     }
 
     /** Remember the current user's conversations, or stop — the same as identify(the same traits, memory = enabled). Every agent. */
@@ -1076,10 +1186,23 @@ class GraineInApp private constructor(
         return runCatching { env.directMint.takeCallId(config.publishableKey, who) }.getOrNull()
     }
 
-    /** Release this device for a user who left it. Best effort: the server also releases a device unused for 30 days. */
+    /**
+     * Release this device for a user who left it, by name: Graine takes only their links off the phone, never the next
+     * user's. Owed until Graine answers ([signOutAnswered]); one that never got through goes later in this launch
+     * ([signOutStillOwed]) or at the next, for the whole install ([sendOwedSignOut]). The server also releases a device
+     * unused for 30 days.
+     */
     private fun signOut(value: String, token: String?) {
         val env = IdentityEnvelope(value, runCatching { device.installId() }.getOrNull(), identity.memory(), IdentityRules.timezone())
-        request(EmbedApi.SIGNOUT, env.who(org.json.JSONObject()), retries = HostedOutcomes.RETRY_DELAYS_MS, pinned = Pinned(token)) { }
+        runCatching { device.setSignOutOwed(owner, true) }
+        signingOut = true
+        forgetRegistration()
+        // This launch's departure, signed out by name: the record now says who is signed in, so settleSignIn owes
+        // nothing more for them, whenever this answer comes.
+        identity.field()?.let { field -> runCatching { device.setSignedIn(owner, identity.value()?.let { IdentityRules.signedInKey(field, it) }) } }
+        request(EmbedApi.SIGNOUT, env.who(org.json.JSONObject()), retries = HostedOutcomes.RETRY_DELAYS_MS, pinned = Pinned(token)) { r ->
+            signOutAnswered(r, wholeInstall = false)
+        }
     }
 
     /** A request that carries exactly [token]: one made for a user who has left (EmbedApi.postPinned). */
@@ -1636,6 +1759,10 @@ class GraineInApp private constructor(
                     sessionServed = result.getOrNull()?.first
                     session = s
                     sessionFailure = null
+                    // Now the trait is known: who left since this agent last signed someone in, and a sign-out still
+                    // owed from an earlier launch, go first.
+                    settleSignIn()
+                    sendOwedSignOut()
                     // What the agent asks of this app and its users: the app proven in the background when it asks (§2.1).
                     runCatching { proofs.app.onSession(config.publishableKey, SecuritySettings.parse(result.getOrNull()?.first?.opt("security"))) }
                     warnIfTraitsLackField()
@@ -1725,6 +1852,9 @@ class GraineInApp private constructor(
     /** A registration in flight, so two triggers in one moment send it once. */
     @Volatile private var registering: String? = null
 
+    /** Moves on with every sign-out of this install: what a registration sent before one is answered after it is not kept. */
+    @Volatile private var registrations = 0
+
     /**
      * The user whose registration of this install went out without their
      * identity token, to an agent that checks its users — which registers the
@@ -1747,9 +1877,12 @@ class GraineInApp private constructor(
      * went out without the token is made again once it arrives.
      */
     internal fun registerDevice(force: Boolean = false) {
+        // A sign-out on its way goes first: landing after this registration, a whole-install one would unlink the user
+        // it registers. It registers again once answered (signOutAnswered).
+        if (signingOut) return
         val token = runCatching { device.pushToken }.getOrNull() ?: return
         loadSession { s ->
-            if (s?.schedulingRules?.ringsAndroid != true) return@loadSession
+            if (s?.schedulingRules?.ringsAndroid != true || signingOut) return@loadSession
             val who = identity.envelope()
             val version = appVersion()
             val fp = DeviceRegistration.fingerprint(token, application.packageName, version, GraineVersion.NAME, who)
@@ -1758,8 +1891,11 @@ class GraineInApp private constructor(
             val last = runCatching { device.lastRegistration(owner) ?: if (name == DEFAULT) device.lastRegistration() else null }.getOrNull()
             if (!force && !DeviceRegistration.due(last, fp, System.currentTimeMillis())) return@loadSession
             registering = fp
+            val made = registrations
             val body = DeviceRegistration.body(token, application.packageName, version, GraineVersion.NAME, who)
             request(EmbedApi.DEVICES, body) { r ->
+                // Signed out since: the link it made has gone, and whoever is signed in now registers for themselves.
+                if (made != registrations) return@request
                 registering = null
                 when (r) {
                     is EmbedReply.Ok -> {
@@ -1861,12 +1997,20 @@ class GraineInApp private constructor(
      * still to come, soonest first. Waits for the agent's settings (they name
      * the trait that identifies the user, so the list is the user's, not only
      * this install's); when they could not be loaded, [done] hears why.
+     * Always the calls of whoever is signed in when [done] is called: when the
+     * user changed while the list was on its way, it is asked for again.
      */
-    fun scheduledCalls(done: GraineCallback<List<GraineScheduledCall>>): Unit = afterSession({ e -> done.onResult(null, e) }) { who ->
+    fun scheduledCalls(done: GraineCallback<List<GraineScheduledCall>>): Unit = listScheduled(LIST_ASKED_AGAIN, done)
+
+    /** [scheduledCalls], asked again at most [again] times because the user it was asked for has left: their calls are never the next user's to see. */
+    private fun listScheduled(again: Int, done: GraineCallback<List<GraineScheduledCall>>): Unit = afterSession({ e -> done.onResult(null, e) }) { who ->
         request(EmbedApi.LIST, who.who(JSONObject())) { r ->
-            when (r) {
-                is EmbedReply.Ok -> done.onResult(Scheduling.list(r.body), null)
-                is EmbedReply.Failed -> done.onResult(null, r.error)
+            when {
+                !stillIdentified(who.value) ->
+                    if (again > 0) listScheduled(again - 1, done)
+                    else done.onResult(null, GraineError(GraineErrorCode.IDENTITY_REQUIRED, SOMEONE_ELSE_IDENTIFIED))
+                r is EmbedReply.Ok -> done.onResult(Scheduling.list(r.body), null)
+                r is EmbedReply.Failed -> done.onResult(null, r.error)
             }
         }
     }
@@ -2083,6 +2227,12 @@ class GraineInApp private constructor(
         internal const val SOMEONE_ELSE_IDENTIFIED = "Someone else was identified while the agent's settings were loading, so nothing was asked " +
             "for the customer identified before. Ask again for the customer identified now."
 
+        /** The waits before an owed sign-out is sent again while the app runs, each after a try nobody answered. */
+        private val OWED_AGAIN_MS = listOf(30_000L, 120_000L, 600_000L, 1_800_000L)
+
+        /** How often a list of booked calls is asked for again because the user changed while it was on its way. */
+        private const val LIST_ASKED_AGAIN = 3
+
         /** The name of the agent init() makes when it is given none, and get() returns. */
         const val DEFAULT = "default"
 
@@ -2174,6 +2324,8 @@ class GraineInApp private constructor(
         watchLifecycle()
         // Back in the foreground: the next call's grant is checked — nothing is sent while it holds (RtcDirect.kt).
         foregroundWatchers.add { inFront -> if (inFront) warmCalls(identityEnvelope()) }
+        // And a sign-out that never got through goes now, not only at the next launch.
+        foregroundWatchers.add { inFront -> if (inFront) { owedTries = 0; signOutStillOwed() } }
         // This app's proofs: this agent's key, the pass kept for it read back, and renewed when the app comes back.
         val p = proofs
         p.app.register(config.publishableKey, config.baseUrl, env.http)

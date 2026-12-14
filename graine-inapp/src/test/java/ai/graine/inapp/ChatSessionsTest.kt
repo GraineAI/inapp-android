@@ -117,6 +117,42 @@ class ChatSessionsTest {
         assertEquals(GraineChatTurn.Channel.CHAT, only.channel)
     }
 
+    @Test fun aLineTypedWhileTheWelcomeComesGoesInTheSessionOfTheConnectionThatSendsIt() {
+        val g = agent()
+        g.chat.shown(true); settle()
+        val s = sockets.last()
+        s.listener.onOpen("graine.embed.v1"); settle()
+        session(s, "s-9f2c")
+        g.chat.send("hello"); settle()
+        g.chat.send("anyone there?"); settle()
+        assertFalse("held for the agent's opening", s.sent.any { it.contains("hello") })
+        says(s, "Hi! How can I help?")
+        assertTrue("the opening is over: they went", s.sent.any { it.contains("hello") })
+        assertEquals(listOf("Hi! How can I help?", "hello", "anyone there?"), g.chat.messages.map { it.text })
+        assertEquals("said in this connection's session, every one", listOf("s-9f2c", "s-9f2c", "s-9f2c"), g.chat.messages.map { it.session })
+        assertEquals(listOf(3), g.chat.sessions.map { it.turns })
+    }
+
+    @Test fun aLineStillWaitingWhenTheConnectionDropsGoesInTheNextOnesSession() {
+        val g = agent()
+        g.chat.shown(true); settle()
+        g.chat.send("typed before it connected"); settle()
+        val first = sockets.last()
+        first.listener.onOpen("graine.embed.v1"); settle()
+        session(first, "s-1")
+        g.chat.send("typed while the welcome comes"); settle()
+        first.listener.onClosed(1006, ""); settle()
+        assertFalse("neither went out on it", first.sent.any { it.contains("typed") })
+        assertEquals("no session's yet: nothing has sent them", listOf(null, null), g.chat.messages.map { it.session })
+        val second = nextSocket()
+        second.listener.onOpen("graine.embed.v1"); settle()
+        session(second, "s-2")
+        says(second, "Hi! How can I help?")
+        assertTrue("sent by the second connection", second.sent.count { it.contains("typed") } == 2)
+        assertEquals(listOf("s-2", "s-2", "s-2"), g.chat.messages.map { it.session })
+        assertEquals("the first connection said nothing: no session of its own in the list", listOf("s-2"), g.chat.sessions.map { it.id })
+    }
+
     @Test fun aNewConnectionIsANewSessionAndTheEarlierOneIsKeptInTheList() {
         val g = agent()
         g.chat.shown(true); settle()

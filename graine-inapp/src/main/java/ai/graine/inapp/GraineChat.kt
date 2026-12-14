@@ -225,7 +225,7 @@ class GraineChat internal constructor(
     /** Calls being cancelled from the card, and those whose cancel failed (a tap retries). */
     internal val cancelling = HashSet<String>()
     internal val cancelFailed = HashSet<String>()
-    private var lastUpcomingFetch = 0L
+    private var lastUpcomingFetch: Long? = null
     override val online: Boolean get() = connected
     override val typing: Boolean get() = transcript.typing
 
@@ -240,6 +240,9 @@ class GraineChat internal constructor(
     private var opening = false
     /** Lines not yet handed to a session: typed before one existed, or left unsent by one that dropped. */
     private val outbox = ArrayList<String>()
+
+    /** The agent's opening is not over yet: the session holds what the customer says until it is ([TextChatSession.OPENING_WAIT_MS] at most). */
+    private var holdingLines = false
     private var unwatchContext: (() -> Unit)? = null
     /** The customer is in the chat: a window shows it, or the app opened it. A drop reconnects only then. */
     private var wanted = false
@@ -327,13 +330,24 @@ class GraineChat internal constructor(
         }
         if (!graine.schedulingRules.ringsAndroid) return
         val now = SystemClock.uptimeMillis()
-        if (!force && lastUpcomingFetch != 0L && now - lastUpcomingFetch < UPCOMING_EVERY_MS) return
+        val last = lastUpcomingFetch
+        if (!force && last != null && now - last < UPCOMING_EVERY_MS) return
         lastUpcomingFetch = now
+        upcomingUsed = true
+        val generation = upcomingGeneration
         graine.scheduledCalls { calls, _ ->
+            // Asked for the user before: identityChanged() has asked again for this one.
+            if (upcomingGeneration != generation) return@scheduledCalls
             val shown = UpcomingCalls.shown(calls ?: return@scheduledCalls)
             if (shown != upcomingCalls) { upcomingCalls = shown; changed() }
         }
     }
+
+    /** Moves on with every change of identity: a list asked for before is not shown. */
+    private var upcomingGeneration = 0
+
+    /** The chat, or a list the app draws of its own, has shown booked calls in this launch: whoever signs in has theirs fetched. */
+    private var upcomingUsed = false
 
     /** The card's rows, as the chat window draws them. */
     internal fun upcomingRows(): List<ChatWindowView.UpcomingRow> = upcomingCalls.mapNotNull { c ->
@@ -533,9 +547,10 @@ class GraineChat internal constructor(
         onMain {
             // Whatever the agent suggested, the customer has moved on — past a conversation that had ended, too.
             goingOn()
-            // On screen at once: sent now when the chat is up, else waiting for it.
+            // On screen at once: sent now when the chat is up, else waiting for it — as it waits while the session
+            // holds it for the agent's opening.
             transcript.customer(line, SystemClock.uptimeMillis(), System.currentTimeMillis(),
-                if (connected) GraineChatTurn.Delivery.SENT else GraineChatTurn.Delivery.SENDING)
+                if (connected && !holdingLines) GraineChatTurn.Delivery.SENT else GraineChatTurn.Delivery.SENDING)
             transcript.deliver(GraineChatTurn.Delivery.FAILED, GraineChatTurn.Delivery.SENDING)
             scheduleTick()
             active()
@@ -664,7 +679,9 @@ class GraineChat internal constructor(
      *  1. the one connected or connecting is closed normally — no
      *     "Disconnected", no reconnect banner;
      *  2. the turns it carried go, its history and marker rows with them, and
-     *     the booked calls shown for the identity before;
+     *     the booked calls shown for the identity before — a list still on its
+     *     way for it is never shown; where one was shown, the list of the user
+     *     signed in now takes its place;
      *  3. a line the customer typed that has not gone out stays, and goes on
      *     the next connection;
      *  4. a chat that was connected or connecting and is wanted connects again
@@ -683,10 +700,11 @@ class GraineChat internal constructor(
         outbox.clear()
         outbox.addAll(unsent)
         fresh()
+        upcomingGeneration++
         upcomingCalls = emptyList()
         cancelling.clear()
         cancelFailed.clear()
-        lastUpcomingFetch = 0L
+        lastUpcomingFetch = null
         pastGeneration++
         pastCursor = null
         pastSessions = GrainePastSessions()
@@ -699,8 +717,9 @@ class GraineChat internal constructor(
             reconnect.reset()
             transcript.deliver(GraineChatTurn.Delivery.FAILED, GraineChatTurn.Delivery.SENDING)
             openSession()
-            fetchUpcoming(force = true)
         }
+        // The chat in use shows this identity's calls; so does a list an app draws of its own ([upcomingCalls]), for a user.
+        if ((live && wanted) || (upcomingUsed && graine.identityEnvelope().value != null)) fetchUpcoming(force = true)
         changed()
     }
 
@@ -753,6 +772,7 @@ class GraineChat internal constructor(
         )
         events.of = sess
         outbox.clear()
+        holdingLines = false
         session = sess
         unwatchContext = graine.onContext { frame -> session?.sendContext(frame) }
         sess.start()
@@ -761,6 +781,7 @@ class GraineChat internal constructor(
     /** The socket and what watches it, let go; the stop frame goes out if it was open. */
     private fun shut() {
         opening = false
+        holdingLines = false
         unwatchContext?.invoke(); unwatchContext = null
         session?.close()
         session = null
@@ -769,6 +790,7 @@ class GraineChat internal constructor(
 
     /** The session ended without this side asking: come back if the customer is still in the chat. */
     private fun dropped() {
+        holdingLines = false
         unwatchContext?.invoke(); unwatchContext = null
         session = null
         transcript.disconnected()
@@ -804,6 +826,7 @@ class GraineChat internal constructor(
      * waiting to go is marked as not sent; [connect] or [send] tries again.
      */
     private fun refused(e: GraineError) {
+        holdingLines = false
         unwatchContext?.invoke(); unwatchContext = null
         session = null
         transcript.disconnected()
@@ -874,10 +897,14 @@ class GraineChat internal constructor(
             active()
             // What a history on this connection replaces: what is settled now, before the waiting lines go.
             transcript.opened()
-            // The session sends what was waiting right after it opens.
-            transcript.deliver(GraineChatTurn.Delivery.SENDING, GraineChatTurn.Delivery.SENT)
+            holdingLines = true
             setState(connected = true, connecting = false)
             changed()
+        }
+
+        override fun onHeldSent() = mine {
+            holdingLines = false
+            if (transcript.waitingSent(SystemClock.uptimeMillis())) { scheduleTick(); changed() }
         }
 
         override fun onFailed(error: String) = mine {
@@ -900,8 +927,8 @@ class GraineChat internal constructor(
             dropped()
         }
 
-        override fun onAgentTurnStart() = heard {
-            transcript.agentTurnStart(System.currentTimeMillis())
+        override fun onAgentTurnStart(opening: Boolean) = heard {
+            transcript.agentTurnStart(System.currentTimeMillis(), opening)
             // A new turn: the replies suggested for the one before it are spent.
             quickReplies = emptyList()
             changed()
@@ -913,7 +940,8 @@ class GraineChat internal constructor(
             transcript.agentWords(text, System.currentTimeMillis())
             // A reply came: this connection works, and a later drop starts the ladder again.
             reconnect.worked()
-            val line = transcript.lines.lastOrNull()
+            // The agent's line, not the last one: its opening is drawn above what the customer has waiting.
+            val line = transcript.lines.lastOrNull { it.role == Role.AGENT && it.live }
             if (line != null) report { it.onChatMessage(Role.AGENT, line.text, true) }
             changed()
         }
@@ -963,7 +991,7 @@ class GraineChat internal constructor(
 
         override fun onConversationEnd() = heard {
             // The open turn was closed by the session; typing stops, the replies go, and the rating may be asked.
-            transcript.disconnected()
+            transcript.conversationEnded()
             quickReplies = emptyList()
             ended = true
             changed()

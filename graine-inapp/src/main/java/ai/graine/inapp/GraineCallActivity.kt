@@ -169,6 +169,13 @@ class GraineCallActivity : Activity(), GraineCallListener {
         render()
     }
 
+    /** Whoever it rang for has signed out: the missed call is not the next user's to call back, and the screen closes. */
+    override fun onMissedCallCleared(callId: String) {
+        if (missedCall?.callId != callId) return
+        missedCall = null
+        render()
+    }
+
     /** Opened from the missed-call notification: show that call, and let the notification go. */
     private fun readMissed(i: Intent?) {
         if (i?.action != GraineCalls.ACTION_MISSED) return

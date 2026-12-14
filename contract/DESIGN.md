@@ -762,6 +762,43 @@ it has no "not sent"; there a tap on a waiting message tries to connect at
 once. Screen reader: "…, waiting to send" / "…, not sent. Double-tap to
 retry."
 
+**The agent's opening first** (14 Dec 2026: iOS, Android and KMP 0.15.7; the
+website, Flutter and React Native from their first release after it) — a chat
+opens with the agent: its welcome, a first message its model writes, or, when
+the conversation continues, the history that stands in for one. Until that
+opening is over the customer's messages wait, typed while the chat connected
+or just after it did; then they go, in order. It is over at the first of:
+- an end marker (`<end_of_stream>`, or the `end_of_stream` frame), with or
+  without words before it: on its own it says the agent opens with nothing;
+- a `history` frame, whatever it restores;
+- 2 seconds after the connection opened.
+
+Every connection opens so, a reconnect too; a voice conversation holds
+nothing. A component's answer (`widget_result`) goes at once; the sentence
+that answers for it waits its turn with the messages. A message that waits
+keeps the waiting look (60%, the clock); the words "Waiting for connection…"
+are drawn only while there is no connection.
+
+An agent turn that begins while messages wait was said before Graine had
+them: it is drawn ABOVE them (volunteered, not an answer). A turn that begins
+after they went out is their answer, below them. Without it the welcome came
+back under the customer's first message, as if it answered it.
+
+The opening is never cut. One that is still being written when the 2 seconds
+are up stays one whole turn, above what the customer sends meanwhile, until
+its end marker; and it is not the reply they wait for, so `typing` stays on.
+Only a start marker that came before the opening was over makes a turn the
+opening: words that come with none promise no end either, so the next message
+that goes out ends them. Every later turn is ended by the customer's next
+message too, as ever; and a start marker ends a turn still open, whose own end
+marker was lost. A message that waits has reached nobody: it ends nothing, and
+`typing` is owed from the moment it goes.
+
+Graine's side: it answers no message before its opening is over; a customer
+whose message reached it before the welcome went out is answered and gets no
+welcome after it; and a chat that opens with nothing says so with an end
+marker on its own.
+
 **Typing indicator** — while `typing` (v1 rule), as the agent's next row:
 - `loader` (v1) — the Appearance loader (thinking) at 14 in an agent bubble,
   padding `round(cardPadding × 0.5)` vertical.

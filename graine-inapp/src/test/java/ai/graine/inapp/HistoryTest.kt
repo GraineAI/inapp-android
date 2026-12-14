@@ -467,9 +467,10 @@ class HistoryTest {
         g.chat.send("Typed in the tunnel"); settle()
         val s = sockets.last()
         s.listener.onOpen("graine.embed.v1"); settle()
-        assertTrue("the waiting line went out on open", s.types().contains("text"))
+        assertFalse("the waiting line waits for the agent's opening", s.types().contains("text"))
         frame(s, JSONObject().put("type", "history").put("turns", JSONArray()
             .put(JSONObject().put("id", "g1").put("role", "assistant").put("text", "Hello!").put("at", "2026-10-14T05:00:00Z"))))
+        assertTrue("the history stands in for a welcome: the waiting line went out", s.types().contains("text"))
         assertEquals(listOf("true:Hello!", "false:Typed in the tunnel"), g.chat.messages.map { "${it.restored}:${it.text}" })
     }
 

@@ -100,7 +100,8 @@ class IdentityTest {
     @Test fun theSessionNamesTheFieldOrSaysNothing() {
         assertEquals(SessionIdentity("email", 3), IdentityRules.parse(JSONObject().put("field", "Email").put("devicesPerUser", 3)))
         assertEquals("no field: the default", SessionIdentity("user_id", 2), IdentityRules.parse(JSONObject()))
-        assertEquals("devices clamp to 1–5", 5, IdentityRules.parse(JSONObject().put("devicesPerUser", 40))!!.devicesPerUser)
+        assertEquals("the most an agent can be set to", 10, IdentityRules.parse(JSONObject().put("devicesPerUser", 10))!!.devicesPerUser)
+        assertEquals("devices clamp to 1–10", 10, IdentityRules.parse(JSONObject().put("devicesPerUser", 40))!!.devicesPerUser)
         assertNull("absent block: an older server", IdentityRules.parse(null))
         assertEquals("a field that cannot be one is the default", "user_id", IdentityRules.parse(JSONObject().put("field", "patient-id"))!!.field)
     }

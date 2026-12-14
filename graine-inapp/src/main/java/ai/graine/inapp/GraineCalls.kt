@@ -567,6 +567,7 @@ class GraineCalls internal constructor(
     private fun missed(callId: String, outcome: GraineCallOutcome) {
         if (outcome.kind != GraineCallOutcome.Kind.MISSED || outcome.busy) return
         val c = machine.call?.takeIf { it.callId == callId } ?: return
+        missedRing = callId to agentFor(callId)
         runCatching { postMissed(c) }.onFailure { CallLog.error("could not post the missed call", it) }
     }
 
@@ -621,6 +622,22 @@ class GraineCalls internal constructor(
 
     /** The missed-call notification has been seen (its screen opened). */
     internal fun missedSeen() { notifications()?.cancel(MISSED_ID) }
+
+    /** The last ring nobody answered in this launch, and the agent it was from. Main thread. */
+    private var missedRing: Pair<String, GraineInApp>? = null
+
+    /**
+     * The user [agent] had signed in left: they signed out, or someone else signed in. The call they missed is not the
+     * next user's to see or to call back: its notification goes — one an earlier launch left, too — and whoever shows
+     * it hears so ([GraineCallListener.onMissedCallCleared]). Another agent's missed call stays.
+     */
+    internal fun userLeft(agent: GraineInApp) = onMain {
+        val ring = missedRing
+        if (ring != null && ring.second !== agent) return@onMain
+        missedRing = null
+        missedSeen()
+        if (ring != null) report { it.onMissedCallCleared(ring.first) }
+    }
 
     /** To the agent Graine rang the call for: its key is the one the call was booked under. */
     private fun reportHosted(r: HostedOutcomes.Report) {
@@ -1473,6 +1490,11 @@ class GraineCalls internal constructor(
         internal const val ONGOING_CHANNEL = "graine.calls.ongoing"
         internal const val MISSED_CHANNEL = "graine.calls.missed"
         internal const val MISSED_ID = 0x67726E69
+
+        /** [userLeft], in a launch where no call engine was made: the notification an earlier launch left still goes. */
+        internal fun forgetMissed(context: Context) {
+            runCatching { (context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)?.cancel(MISSED_ID) }
+        }
         private const val REQUEST_SHOW = 0x6E70
         private const val REQUEST_FULL_SCREEN = 0x6E71
         private const val REQUEST_ANSWER = 0x6E72

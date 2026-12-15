@@ -38,11 +38,12 @@ enum class CallPhase {
 
 /**
  * Where the voice bar's call is, in one word — what the SDK's bar says, first
- * match wins: FAILED (a setting someone must fix, [GraineVoice.error], or a
- * start nothing could carry, [GraineVoice.callFailed]), RECONNECTING,
- * CONNECTING, MUTED, THINKING, SPEAKING, LISTENING; with no call, ENDED once
- * a call has ended (until the next starts), else IDLE. [wire] is the word
- * every Graine SDK uses.
+ * match wins: FAILED (a setting someone must fix, [GraineVoice.error]; an
+ * agent that could not load, [GraineVoice.connectivity]; or a start nothing
+ * could carry, [GraineVoice.callFailed]), RECONNECTING, CONNECTING, MUTED,
+ * THINKING, SPEAKING, LISTENING; with no call, ENDED once a call has ended
+ * (until the next starts), else IDLE. [wire] is the word every Graine SDK
+ * uses.
  */
 enum class GraineVoiceStatus(val wire: String) {
     IDLE("idle"), CONNECTING("connecting"), LISTENING("listening"), THINKING("thinking"), SPEAKING("speaking"),

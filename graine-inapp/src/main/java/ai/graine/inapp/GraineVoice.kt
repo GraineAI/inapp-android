@@ -250,13 +250,17 @@ class GraineVoice internal constructor(private val graine: GraineInApp) {
     /**
      * Where the call is, in one word — what the SDK's bar says
      * ([GraineVoiceStatus]): connecting, listening, thinking, speaking,
-     * muted, reconnecting, failed ([error] says why, unless nothing could
-     * carry the call: [callFailed]) — and, with no call, ended (a call ended
-     * and none has started since) or idle. For a voice UI of your own; the
-     * listener's callbacks say when to read it again.
+     * muted, reconnecting, failed ([error] says why, unless the agent could
+     * not load — [connectivity] is FAILED — or nothing could carry the call:
+     * [callFailed]; [start] tries again after both) — and, with no call, ended
+     * (a call ended and none has started since) or idle. For a voice UI of
+     * your own; the listener's callbacks say when to read it again.
      */
     val status: GraineVoiceStatus
-        get() = GraineVoiceStatus.of(phase, connected, connecting, muted, error != null || callFailed, ended)
+        get() = GraineVoiceStatus.of(
+            phase, connected, connecting, muted,
+            failed = error != null || callFailed || connectivity == Connectivity.FAILED, ended = ended,
+        )
 
     /**
      * [status] as the face stage reads it (contract/PUBLIC-STATE.md "The face
@@ -292,6 +296,8 @@ class GraineVoice internal constructor(private val graine: GraineInApp) {
     private var endNotified = true
     private var cacheKey: String = System.currentTimeMillis().toString()
     private var mountedIdle = true
+    /** The page this engine was given; null until the agent's settings came, which say which page it is. */
+    private var pageAddress: String? = null
     private var unwatch: List<() -> Unit> = emptyList()
 
     private val progress = ConnectProgress(
@@ -313,7 +319,7 @@ class GraineVoice internal constructor(private val graine: GraineInApp) {
     private val watchdog = LoadWatchdog(graine.config.timing.stallMs, graine.config.timing.bootMs, graine.config.timing.hardCapMs)
     private val ladder = RetryLadder(graine.config.timing.retryDelaysMs)
     private val checkLoad = Runnable { onWatchdogTick() }
-    private val retryLoad = Runnable { webView?.reload() }
+    private val retryLoad = Runnable { reloadEngine() }
     private val endWatchdog = Runnable { forceEnd() }
     private val backgroundConfirm = Runnable { if (!graine.foreground) end() }
 
@@ -361,6 +367,7 @@ class GraineVoice internal constructor(private val graine: GraineInApp) {
         (activity.window.decorView as ViewGroup).addView(frame)
         webView = wv
         host = frame
+        pageAddress = null
 
         unwatch = listOf(
             graine.onVariables { vars -> if (ready) post(Protocol.out(Protocol.Out.VARIABLES, "variables" to vars)) },
@@ -525,7 +532,8 @@ class GraineVoice internal constructor(private val graine: GraineInApp) {
      * it — forward your activity's onRequestPermissionsResult to
      * [onRequestPermissionsResult] so the call can go ahead when it is granted.
      * Before the page is ready the start is held and fired on ready, which is
-     * what the customer meant.
+     * what the customer meant. When loading had given up ([connectivity] is
+     * FAILED: the app was opened with no network), it is started over first.
      */
     fun start() {
         val activity = activityRef.get() ?: run {
@@ -550,6 +558,8 @@ class GraineVoice internal constructor(private val graine: GraineInApp) {
         // A new call, not a continuation: the last one's words do not open this one.
         if (captions.isNotEmpty()) { captions = emptyList(); captionsChanged() }
         setCall(connected = connected, connecting = true)
+        // Nothing is loading any more: held for a page that never comes, this call would wait for ever.
+        if (connectivity == Connectivity.FAILED) retry()
         if (!hasMic()) {
             pendingStart = true
             if (Build.VERSION.SDK_INT >= 23) activity.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), MIC_REQUEST)
@@ -600,7 +610,7 @@ class GraineVoice internal constructor(private val graine: GraineInApp) {
     fun retry() {
         ladder.reset()
         setConnectivity(Connectivity.LOADING, null)
-        webView?.reload()
+        reloadEngine()
     }
 
     /** Forward from your activity. Returns true when the request was the SDK's. */
@@ -638,8 +648,18 @@ class GraineVoice internal constructor(private val graine: GraineInApp) {
                 publishableKey = graine.config.publishableKey,
                 accent = session.accent,
             )
+            pageAddress = url
             wv.loadUrl(url)
         }
+    }
+
+    /**
+     * A page that never loaded has nothing to reload: load it, which asks for the
+     * agent's settings again too. Without this, an app opened with no network
+     * showed "Couldn’t load · tap to retry", and the tap did nothing.
+     */
+    private fun reloadEngine() {
+        if (pageAddress == null) load(mountedIdle) else webView?.reload()
     }
 
     /** The start waiting for the user's identity token ([beginCall]); null once it went, or was called off. Main thread. */
@@ -942,7 +962,7 @@ class GraineVoice internal constructor(private val graine: GraineInApp) {
         setCall(connected = false, connecting = false)
         startedCall = false
         if (!endNotified) { endNotified = true; report { it.onEnded() } }
-        webView?.reload()
+        reloadEngine()
     }
 
     private fun onWatchdogTick() {

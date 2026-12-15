@@ -1,3 +1,16 @@
+## 0.15.10
+
+- **"Couldn't load · tap to retry" works when your app was opened with no network.** The voice bar cannot load its agent
+  then. Once the network was back, the tap did nothing: the bar stayed on "Still connecting…" until the app was started
+  again. The tap now loads the agent, and the call the user asked for starts.
+- **The same for a Talk button of your own.** `voice.start()` after a failed load (`voice.connectivity` is `FAILED`) loads
+  the agent again, and the call starts as soon as it is ready. Before, it waited for a page that never came.
+- **`voice.status` is `FAILED` while the agent could not load**, so a voice bar of your own can say so. Before, it stayed
+  `IDLE`, and `RECONNECTING` after a tap on Talk.
+- Nothing to change in your app. Update `inapp-android` and `inapp-android-rtc` together, both to 0.15.10. They are on
+  Graine's own Maven repository, [maven.graine.ai](https://maven.graine.ai): your build needs the lines the
+  [guide](https://www.graine.ai/docs/in-app/maven#add-it-to-your-build) shows.
+
 ## 0.15.9
 
 - **A call tapped the moment your app opens is the signed-in user's.** The agent's settings load as the app opens, and

@@ -207,17 +207,27 @@ internal data class IdentityEnvelope(
     val installId: String?,
     val memory: Boolean,
     val timezone: String?,
+    /** The trait [value] was read by, when the settings kept from an earlier launch named it ([IdentityState.standIn]); else null. */
+    val keptField: String? = null,
 ) {
     /** `installId` and, only with one, `identity: {value}` — what every route in WIRE.md starts from. */
     fun who(o: JSONObject): JSONObject {
         installId?.let { o.put("installId", it) }
-        value?.let { o.put("identity", JSONObject().put("value", it)) }
+        identityJson()?.let { o.put("identity", it) }
         return o
     }
 
+    /**
+     * Who the user is: `{value}`, and `field` — the trait it was read by —
+     * when an earlier launch's settings named it. The agent may have been
+     * given another since: Graine then keys nobody on it, rather than someone
+     * else who has that value there.
+     */
+    private fun identityJson(): JSONObject? = value?.let { v -> JSONObject().put("value", v).apply { keptField?.let { put("field", it) } } }
+
     /** The ticket's (and the engine page's) fields: `identity?`, `installId`, `memory`, `timezone`. */
     fun into(o: JSONObject): JSONObject {
-        value?.let { o.put("identity", JSONObject().put("value", it)) }
+        identityJson()?.let { o.put("identity", it) }
         installId?.let { o.put("installId", it) }
         o.put("memory", memory)
         timezone?.let { o.put("timezone", it) }
@@ -418,8 +428,16 @@ internal object InstallIds {
  */
 internal class IdentityState(private val store: () -> DeviceStore) {
     @Volatile private var traits: Map<String, Any?>? = null
-    /** The field the session named; null until the session arrives — no identity before then. */
+    /** The field the session named; null until the session arrives. */
     @Volatile private var field: String? = null
+    /**
+     * The trait the settings KEPT from an earlier launch name, for a
+     * conversation that starts before this launch's are here ([standIn]). It
+     * reads who the user is and their memory choice, nothing else: who signed
+     * out, a choice filed for later launches and a booking wait for this
+     * launch's settings ([field]), which end it.
+     */
+    @Volatile private var keptField: String? = null
     /** The memory choice the app made for the current user, this launch. */
     @Volatile private var explicit: Boolean? = null
     /** The traits [explicit] was chosen for: whom they name can be read only once the session names the field. */
@@ -431,24 +449,38 @@ internal class IdentityState(private val store: () -> DeviceStore) {
      * the user identified then): a choice for someone else is not this user's.
      */
     fun set(next: Map<String, Any?>?, memory: Boolean?, madeFor: Map<String, Any?>? = next) {
-        val before = value()
-        traits = next?.let { LinkedHashMap(it) }
         val named = field
-        val forThisUser = named == null || IdentityRules.sameUser(named, IdentityRules.pick(madeFor, named), value())
+        val before = read(named)
+        traits = next?.let { LinkedHashMap(it) }
+        val now = read(named)
+        val forThisUser = named == null || IdentityRules.sameUser(named, IdentityRules.pick(madeFor, named), now)
         // Another user: their own kept choice applies, not the last user's.
         if (memory != null && forThisUser) {
             explicit = memory
             explicitFor = madeFor?.let { LinkedHashMap(it) }
-        } else if (!IdentityRules.sameUser(named, value(), before)) {
+        } else if (!IdentityRules.sameUser(named, now, before)) {
             explicit = null
         }
         remember()
+    }
+
+    /**
+     * A conversation starts before this launch's settings are here, on the ones
+     * kept from an earlier launch: a call tapped as the app opened, a ring
+     * answered as a push woke it. The trait those name says who the user is
+     * until this launch's settings do ([onSession]) — the conversation is
+     * theirs, with their memory choice and their token, rather than nobody's.
+     * Nothing once this launch's settings are here.
+     */
+    fun standIn(kept: String) {
+        if (field == null) keptField = kept
     }
 
     /** The session named the field (null: it says nothing, so the default). A choice already made follows the user. */
     fun onSession(identity: SessionIdentity?) {
         val named = identity?.field ?: IdentityRules.DEFAULT_FIELD
         field = named
+        keptField = null
         // A choice made before the session named the trait is the user's it was made for: one who signed out before
         // the session, and the next user on the phone, never gives that user their choice.
         if (explicit != null && !IdentityRules.sameUser(named, IdentityRules.pick(explicitFor, named), value())) explicit = null
@@ -461,15 +493,28 @@ internal class IdentityState(private val store: () -> DeviceStore) {
     /** The trait the session named; null before it arrived. */
     fun field(): String? = field
 
-    /** The raw value of the configured field, or null: no identity (or no session yet). */
-    fun value(): String? = field?.let { IdentityRules.pick(traits, it) }
+    /** The trait the user is read by now: the session's, or while an earlier launch's settings stand in, theirs ([standIn]). Null: no identity yet. */
+    fun readBy(): String? = field ?: keptField
+
+    /** The raw value of the configured field, or null: no identity (or no settings yet). */
+    fun value(): String? = read(readBy())
+
+    private fun read(by: String?): String? = by?.let { IdentityRules.pick(traits, it) }
 
     /** This user's memory choice: what the app said, else what it said for them before on this install, else on. */
     fun memory(): Boolean {
-        explicit?.let { return it }
-        val f = field ?: return true
-        val v = value() ?: return true
-        return runCatching { store().memoryFor(f, v) }.getOrNull() ?: true
+        val named = field
+        val by = named ?: keptField
+        return memoryOf(named, by, read(by))
+    }
+
+    /** The memory choice of the user [value], read by the trait [by] — the session's, [named], once it is here. */
+    private fun memoryOf(named: String?, by: String?, value: String?): Boolean {
+        val said = explicit
+        // Read by the kept settings: a choice made in this launch is the user's it was made for, not the next one's.
+        if (said != null && (named != null || by == null || IdentityRules.sameUser(by, IdentityRules.pick(explicitFor, by), value))) return said
+        if (by == null || value == null) return true
+        return runCatching { store().memoryFor(by, value) }.getOrNull() ?: true
     }
 
     fun setMemory(enabled: Boolean) {
@@ -485,11 +530,23 @@ internal class IdentityState(private val store: () -> DeviceStore) {
         runCatching { store().rememberMemory(f, v, m) }
     }
 
-    fun envelope(): IdentityEnvelope =
-        IdentityEnvelope(value(), runCatching { store().installId() }.getOrNull(), memory(), IdentityRules.timezone())
+    /**
+     * Who the user is, all of it read by one trait — the settings may arrive on the main thread while a call's thread
+     * asks. [kept]: the trait an earlier launch's settings name, for what is asked for ahead of this launch's (the next
+     * call's grant) — this envelope alone is read by it, and only while the session has named none.
+     */
+    fun envelope(kept: String? = null): IdentityEnvelope {
+        val named = field
+        val by = named ?: keptField ?: kept
+        val v = read(by)
+        return IdentityEnvelope(
+            v, runCatching { store().installId() }.getOrNull(), memoryOf(named, by, v), IdentityRules.timezone(),
+            keptField = if (named == null && v != null) by else null,
+        )
+    }
 
-    /** Whether [a] and [b] name one user as Graine keys them, under the trait the session named ([IdentityRules.sameUser]). */
-    fun sameUser(a: String?, b: String?): Boolean = IdentityRules.sameUser(field, a, b)
+    /** Whether [a] and [b] name one user as Graine keys them, under the trait they are read by ([IdentityRules.sameUser]). */
+    fun sameUser(a: String?, b: String?): Boolean = IdentityRules.sameUser(readBy(), a, b)
 
     /** The traits identify() was last given, as given: what a request keeps of who asked for it. */
     fun traitsNow(): Map<String, Any?>? = traits

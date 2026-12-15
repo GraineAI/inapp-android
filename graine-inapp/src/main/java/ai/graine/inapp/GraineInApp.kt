@@ -576,9 +576,10 @@ class GraineInApp private constructor(
             // The last user's registration, waiting to be made again with their token, is theirs: never made for anyone else.
             registeredWithoutToken = null
             // Someone else, or nobody: the last user's device binding is theirs, not the next user's — released with
-            // their own server token.
+            // their own server token. One read by the settings an earlier launch kept ([standIn]) is signed out once this
+            // launch's are here, as a user who left while the app was closed is ([sendOwedSignOut]).
             if (before != null) {
-                signOut(before, tokenBefore)
+                if (identity.field() != null) signOut(before, tokenBefore) else runCatching { device.setSignOutOwed(owner, true) }
                 missedCallGoes()
             }
             // That token speaks for the user before: let go of, and a fresh one asked for — before the chat connects again
@@ -859,6 +860,9 @@ class GraineInApp private constructor(
     /** The trait this agent identifies users by, once its session said; null before. */
     internal fun identityField(): String? = if (session != null) identity.field() else null
 
+    /** The trait the user is read by now: its session's, or while an earlier launch's settings stand in, theirs ([standIn]); null before either. */
+    internal fun identityReadBy(): String? = identity.readBy()
+
     /** The identity token changed: a call prepared, or a grant kept, under the old token's verdict goes; the next one is kept ready with the new token. */
     internal fun identityTokenChanged() {
         runCatching { env.directMint.forgetGrants(config.publishableKey) }
@@ -871,18 +875,23 @@ class GraineInApp private constructor(
     /** The token and pass that go beside [value] on this agent's requests, as the one door sends them — for the voice page, which sends its own. */
     internal fun identityProofFor(value: String?): UserProofs? {
         val v = value ?: return null
-        return runCatching { proofs.user.proofFor(config.publishableKey, v, identityField(), aboutACall = false) }.getOrNull()
+        return runCatching { proofs.user.proofFor(config.publishableKey, v, identityReadBy(), aboutACall = false) }.getOrNull()
     }
 
     /**
      * A call Graine rings has arrived for this agent (§6): the app proof is
      * refreshed and the app's refresher asked for a fresh token now, in the
-     * background, before the person answers.
+     * background, before the person answers. A push that woke a closed app: the
+     * settings kept from an earlier launch stand in until this launch's arrive,
+     * so the call prepared while it rings is the user's.
      */
     internal fun ringArrived() {
         val p = proofs
+        // Before this launch's settings, whether the agent checks its users is not known: the refresher is asked.
+        val mayCheckUsers = session == null || p.app.security(config.publishableKey)?.checksUsers != false
+        standIn()
         loadSession { _ -> p.app.ring(config.publishableKey) }
-        if (identity.hasTraits() && p.app.security(config.publishableKey)?.checksUsers != false) p.user.refreshInBackground()
+        if (identity.hasTraits() && mayCheckUsers) p.user.refreshInBackground()
     }
 
     /**
@@ -1085,27 +1094,67 @@ class GraineInApp private constructor(
      * THE FIRST TAP OF A WEBRTC CALL, FAST. With the WebRTC module in the app,
      * the grant this agent's next call needs to mint at the telephony gateway —
      * beside the SBC, not an ocean away (RtcDirect.kt) — is kept ready: checked
-     * once the session has said who the user is, whenever that changes
-     * (identify, sign-out, the memory choice) — it is what a grant carries —
-     * and when the app comes back to the foreground. A check sends nothing while
-     * the grant in hand holds. Here because every start and every identify
-     * passes through: the session's arrival and identify() both announce the
-     * identity, from an app's own code or a bridge's (Kotlin Multiplatform,
-     * React Native, Flutter). A call ringing with this agent has its own grant
-     * asked for again under the new identity. Never before the session — a
-     * grant carries who the user is, as a ticket does, and neither is asked for
-     * before it says — and never for calls that go over the WebSocket. Nothing
-     * waits on it and nothing fails without it: a call with no grant mints
-     * through the web route, as it always did. Never the microphone. And not
-     * while the user's identity token is on its way ([warmNextCall]); a
-     * ringing call's grant never waits for it.
+     * once the settings have said who the user is — this launch's, or before
+     * them the ones an earlier launch kept ([warmOnKeptSettings]) — whenever
+     * that changes (identify, sign-out, the memory choice) — it is what a grant
+     * carries — and when the app comes back to the foreground. A check sends
+     * nothing while the grant in hand holds. Here because every start and every
+     * identify passes through: the session's arrival and identify() both
+     * announce the identity, from an app's own code or a bridge's (Kotlin
+     * Multiplatform, React Native, Flutter). A call ringing with this agent has
+     * its own grant asked for again under the new identity. Never for calls
+     * that go over the WebSocket. Nothing waits on it and nothing fails without
+     * it: a call with no grant mints through the web route, as it always did.
+     * Never the microphone. And not while the user's identity token is on its
+     * way ([warmNextCall]); a ringing call's grant never waits for it.
      */
     private fun warmCalls(who: IdentityEnvelope) {
+        if (session == null) return warmOnKeptSettings()
         if (!callsMayMintDirect()) return
         warmNextCall(who)
         runCatching { AppShared.callsIfMade()?.ringingCallOf(this) }.getOrNull()?.let { callId ->
             runCatching { env.directMint.warmCall(config.baseUrl, config.publishableKey, who, callId) }
         }
+    }
+
+    /**
+     * RIGHT AFTER THE APP OPENS, the next call's grant is asked for on the
+     * settings kept from an earlier launch, the moment the app says who the
+     * user is: this launch's take a second or two, and a call tapped in them
+     * went the long way round for its credential. Only where the kept ones can
+     * vouch for what a grant carries: they name the trait that names the user,
+     * and the agent asks no proof of the app or of its users — a request
+     * without it would be refused, or signed under the wrong verdict, and this
+     * launch's settings bring it. Those keep this grant while they say the same
+     * ([letGoOfWhatTheKeptSettingsAsked]). Nothing before the app's identify().
+     * Any thread.
+     */
+    private fun warmOnKeptSettings() {
+        if (!AppShared.identifiedThisLaunch || !callsUseRtc()) return
+        val kept = cachedSession ?: return
+        val trait = kept.identity?.field ?: return
+        if (kept.security.provesApp || kept.security.checksUsers) return
+        usedKept = true
+        runCatching { env.directMint.warm(config.baseUrl, config.publishableKey, identity.envelope(trait)) }
+    }
+
+    /** Something was asked for, or started, on the settings an earlier launch kept, before this launch's were here. */
+    @Volatile private var usedKept = false
+
+    /**
+     * This launch's settings are here, and ask [now] of the app and its users:
+     * what was asked for on the kept ones stands while they name the user by
+     * the same trait and ask for no proof those did not. Else its grants go —
+     * whatever the old trait read, even the same text — and the next warm-up
+     * asks again ([announceIdentity], right behind). Main thread.
+     */
+    private fun letGoOfWhatTheKeptSettingsAsked(now: SecuritySettings) {
+        if (!usedKept) return
+        usedKept = false
+        val kept = cachedSession
+        val stands = kept != null && kept.identity?.field == identity.field() &&
+            (kept.security.provesApp || !now.provesApp) && (kept.security.checksUsers || !now.checksUsers)
+        if (!stands) env.directMint.forgetGrants(config.publishableKey)
     }
 
     /** The next call's grant held back for a user's token, while the ask for it is on its way ([warmNextCall]). */
@@ -1167,8 +1216,11 @@ class GraineInApp private constructor(
     }
 
     /** The session has said who the user is, the WebRTC module is here, and the app and the dashboard let calls use WebRTC. */
-    private fun callsMayMintDirect(): Boolean {
-        if (session == null || !RtcModule.added()) return false
+    private fun callsMayMintDirect(): Boolean = session != null && callsUseRtc()
+
+    /** The WebRTC module is here, and the app and the dashboard — this launch's settings, or the kept ones before them — let calls use WebRTC. */
+    private fun callsUseRtc(): Boolean {
+        if (!RtcModule.added()) return false
         val app = AppShared.callsIfMade()?.config?.callTransport ?: GraineCallTransport.AUTO
         return CallTransportChoice.decide(app, schedulingRules.audioTransport, moduleAvailable = true, osSupported = RtcModule.runsHere()).webrtc
     }
@@ -1540,8 +1592,39 @@ class GraineInApp private constructor(
      */
     val design: ResolvedDesign? get() = designPreview ?: session?.design ?: (if (session == null) cachedSession?.design else null)
 
-    /** The last session's look and calls, as kept on the device for this agent; null before any session was ever fetched. */
+    /** The last session's look, calls and user settings, as kept on the device for this agent; null before any session was ever fetched. */
     internal val cachedSession: SessionCache.Kept? by lazy { sessionCache.load(config.baseUrl, config.publishableKey) }
+
+    /**
+     * THE SETTINGS KEPT FROM AN EARLIER LAUNCH STAND IN for this launch's, for
+     * a conversation that starts before those are here — a call tapped as the
+     * app opened, a ring answered as a push woke it, settings that could not be
+     * loaded. For all that a conversation takes from its settings, not only
+     * where the agent is: the trait that names the user (with it their memory
+     * choice and their identity token), the identifier kept out of the
+     * variables, the agent's default variables, and what the agent checks.
+     * Without that the conversation was nobody's: no memory, and "no user ID"
+     * in Call History. This launch's settings replace all of it as they arrive
+     * ([loadSession]); once they have, nothing. Kept by an SDK before 0.15.9,
+     * they do not say who the user is, and nothing stands in. Main thread.
+     */
+    internal fun standIn() {
+        if (session != null) return
+        val kept = cachedSession ?: return
+        val who = kept.identity ?: return
+        usedKept = true
+        identity.standIn(who.field)
+        variables.setIdentityField(who.field)
+        variables.setDashboardDefaults(kept.variables)
+        runCatching { proofs.app.standIn(config.publishableKey, kept.security) }
+    }
+
+    /**
+     * The app said who the user is, and nothing on the phone can read it: this
+     * launch's settings are not here, and the copy kept from an earlier launch
+     * is an SDK's before 0.15.9, which does not name the trait. Main thread.
+     */
+    internal fun userUnread(): Boolean = session == null && identity.hasTraits() && cachedSession?.let { it.identity == null } == true
 
     /**
      * The ids this agent answers to — its agent and its web-call twin, from
@@ -1756,6 +1839,8 @@ class GraineInApp private constructor(
                     // Who the user is, as this agent decides: identify() may have come first, and resolves now —
                     // before the session is seen, so nothing reads a session whose trait is not known yet.
                     identity.onSession(s.identity)
+                    val checks = runCatching { SecuritySettings.parse(result.getOrNull()?.first?.opt("security")) }.getOrDefault(SecuritySettings.NONE)
+                    runCatching { letGoOfWhatTheKeptSettingsAsked(checks) }
                     sessionServed = result.getOrNull()?.first
                     session = s
                     sessionFailure = null
@@ -1764,7 +1849,7 @@ class GraineInApp private constructor(
                     settleSignIn()
                     sendOwedSignOut()
                     // What the agent asks of this app and its users: the app proven in the background when it asks (§2.1).
-                    runCatching { proofs.app.onSession(config.publishableKey, SecuritySettings.parse(result.getOrNull()?.first?.opt("security"))) }
+                    runCatching { proofs.app.onSession(config.publishableKey, checks) }
                     warnIfTraitsLackField()
                     // The trait that names the user goes only to Graine: out of the variables and the context's `user`.
                     variables.setIdentityField(identity.fieldOrDefault())
@@ -2432,6 +2517,12 @@ internal object SessionFetch {
         }
     }
 
+    /** The agent's default variables, as the session served them or the device kept them. */
+    fun variables(raw: Any?): Map<String, Any?> {
+        val o = raw as? JSONObject ?: return emptyMap()
+        return LinkedHashMap<String, Any?>().apply { o.keys().forEach { k -> put(k, o.opt(k)) } }
+    }
+
     fun parse(data: JSONObject): SessionConfig {
         val agentId = data.optString("agentId")
         val declared = mutableSetOf<String>()
@@ -2442,13 +2533,11 @@ internal object SessionFetch {
                 if (n.isNotEmpty()) declared.add(n)
             }
         }
-        val vars = mutableMapOf<String, Any?>()
-        data.optJSONObject("variables")?.let { v -> v.keys().forEach { k -> vars[k] = v.opt(k) } }
         return SessionConfig(
             agentId = agentId,
             webcallAgentId = data.optString("webcallAgentId").ifEmpty { agentId },
             appearance = data.optJSONObject("appearance") ?: JSONObject(),
-            variables = vars,
+            variables = variables(data.opt("variables")),
             pageVersion = data.optString("pageVersion").ifEmpty { null },
             declaredActions = declared,
             friction = data.opt("friction") as? JSONObject,
@@ -2465,10 +2554,13 @@ internal object SessionFetch {
  * THE LAST SESSION, KEPT ON THE DEVICE — what a push that wakes a closed app
  * needs before this launch's session has been fetched: the design (the call
  * screen is drawn in it), the appearance's accent, heading and logo, the calls
- * block (how long Graine's ring rings), and the agent's ids (which agent a
- * ring is for). Nothing secret: what the session serves anyone holding the
- * publishable key. Kept per key and base URL — each agent of an app in a slot
- * of its own — so a build pointed at another agent never draws the last one's look.
+ * block (how long Graine's ring rings), the agent's ids (which agent a ring is
+ * for), and what makes a conversation that starts on it the user's
+ * ([GraineInApp.standIn]): the trait that names them, the agent's default
+ * variables, and what it checks. Nothing secret, and nothing about a user: what
+ * the session serves anyone holding the publishable key. Kept per key and base
+ * URL — each agent of an app in a slot of its own — so a build pointed at
+ * another agent never draws the last one's look.
  */
 internal class SessionCache(private val slotRead: (slot: String) -> String?, private val slotWrite: (slot: String, text: String) -> Unit) {
     constructor(context: Context) : this(
@@ -2479,7 +2571,7 @@ internal class SessionCache(private val slotRead: (slot: String) -> String?, pri
     /** One place for every agent: the owner check alone keeps them apart. */
     constructor(read: () -> String?, write: (String) -> Unit) : this(slotRead = { _ -> read() }, slotWrite = { _, text -> write(text) })
 
-    /** What was kept: the design, the appearance's look, the calls block, the agent's ids. */
+    /** What was kept: the design, the appearance's look, the calls block, the agent's ids, and who its users are to it. */
     class Kept(
         val design: ResolvedDesign?,
         val appearance: JSONObject?,
@@ -2488,6 +2580,12 @@ internal class SessionCache(private val slotRead: (slot: String) -> String?, pri
         val webcallAgentId: String? = null,
         /** Where the agent's socket lives — what lets a call start on the kept session (GraineCalls). */
         val wsHost: String? = null,
+        /** The trait that names the user; null when an SDK before 0.15.9 kept it, which did not say. */
+        val identity: SessionIdentity? = null,
+        /** The agent's default variables, as the dashboard had them. */
+        val variables: Map<String, Any?> = emptyMap(),
+        /** What the agent checks of the app and its users. */
+        val security: SecuritySettings = SecuritySettings.NONE,
     )
 
     fun save(baseUrl: String, publishableKey: String, session: JSONObject) {
@@ -2500,6 +2598,9 @@ internal class SessionCache(private val slotRead: (slot: String) -> String?, pri
             o.put("appearance", look)
         }
         (session.opt("calls") as? JSONObject)?.let { o.put("calls", it) }
+        // Always: a server that names no trait means the default one, where an older SDK's copy does not say.
+        o.put("identity", session.opt("identity") as? JSONObject ?: JSONObject())
+        for (k in listOf("variables", "security")) (session.opt(k) as? JSONObject)?.let { o.put(k, it) }
         for (k in listOf("agentId", "webcallAgentId", "wsHost")) (session.opt(k) as? String)?.takeIf { it.isNotBlank() }?.let { o.put(k, it) }
         slotWrite(SLOT + "." + who, o.toString())
     }
@@ -2517,6 +2618,9 @@ internal class SessionCache(private val slotRead: (slot: String) -> String?, pri
             o.optString("agentId").ifBlank { null },
             o.optString("webcallAgentId").ifBlank { null },
             o.optString("wsHost").ifBlank { null },
+            IdentityRules.parse(o.opt("identity")),
+            SessionFetch.variables(o.opt("variables")),
+            SecuritySettings.parse(o.opt("security")),
         )
     }
 

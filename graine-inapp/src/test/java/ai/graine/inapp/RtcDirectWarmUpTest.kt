@@ -11,6 +11,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -154,9 +155,13 @@ class RtcDirectWarmUpTest {
     /** What the agent's session asks of its users (`security.user.verify`); null: nothing. */
     private var userVerify: String? = null
 
+    /** This launch's settings, held on their way until the test lets them arrive ([openedAgain], [settingsArrive]). */
+    private var settingsHeld = false
+    private val settingsOnTheWay = ArrayDeque<Runnable>()
+
     private fun env() = AgentEnv(
         main = main,
-        io = Executor { it.run() },
+        io = Executor { if (settingsHeld) settingsOnTheWay += it else it.run() },
         http = webHttp,
         fetchSession = { _, key -> sessions[key] ?: throw IllegalStateException("offline") },
         scheduler = clock,
@@ -169,8 +174,8 @@ class RtcDirectWarmUpTest {
         proofs = proofs?.let { p -> { p } },
     )
 
-    private fun session(audioTransport: String? = null) = JSONObject(
-        """{"agentId":"agent-kmp","webcallAgentId":"web-kmp","appearance":{"title":"KMP"},"identity":{"field":"user_id"},
+    private fun session(audioTransport: String? = null, field: String = "user_id") = JSONObject(
+        """{"agentId":"agent-kmp","webcallAgentId":"web-kmp","appearance":{"title":"KMP"},"identity":{"field":"$field"},
             "calls":{"hosted":true,"platforms":["android"]${audioTransport?.let { ",\"audioTransport\":\"$it\"" } ?: ""}}
             ${userVerify?.let { ",\"security\":{\"user\":{\"verify\":\"$it\"}}" } ?: ""}}""",
     )
@@ -504,5 +509,155 @@ class RtcDirectWarmUpTest {
         assertTrue("the next call's grant still waits", grantsFor("u-42").isEmpty())
         assertEquals("the ring asked nothing more", 1, r.calls)
         g.calls.decline(); settle()
+    }
+
+    // ── right after the app opens, before this launch's settings are here (0.15.9) ──
+
+    /** The app opened again: the settings the launch before kept, and this launch's still on their way. */
+    private fun openedAgain(before: JSONObject = session(), now: JSONObject = before, keptByAnOlderSdk: Boolean = false): GraineInApp {
+        sessions["pk_kmp"] = before
+        GraineInApp.make(app, GraineConfig(web, "pk_kmp"), GraineInApp.DEFAULT) { env() }
+        settle()
+        assertTrue("kept for the next launch", kept.isNotEmpty())
+        if (keptByAnOlderSdk) for ((slot, text) in kept.toMap()) {
+            kept[slot] = JSONObject(text).apply { for (k in listOf("identity", "variables", "security")) remove(k) }.toString()
+        }
+        AppShared.reset()
+        grantAsks.clear()
+        sessions["pk_kmp"] = now
+        settingsHeld = true
+        val g = GraineInApp.make(app, GraineConfig(web, "pk_kmp"), GraineInApp.DEFAULT) { env() }
+        settle()
+        assertNull("this launch's settings are still on their way", g.session)
+        return g
+    }
+
+    private fun settingsArrive() {
+        settingsHeld = false
+        while (settingsOnTheWay.isNotEmpty()) settingsOnTheWay.removeFirst().run()
+        settle()
+    }
+
+    private fun place(g: GraineInApp): String =
+        g.calls.startCall(object : Activity() {}, "refill", agent = g.name)!!.also { clock.advance(0) }
+
+    /**
+     * The grant is asked for the moment the app says who the user is, on the
+     * settings the launch before kept — so a call tapped before this launch's
+     * are here takes its id and mints at the gateway, as one tapped later does.
+     */
+    @Test fun aCallTappedRightAfterTheAppOpensMintsAtTheGateway() {
+        val g = openedAgain()
+        assertTrue("nothing before the app says who the user is", grantAsks.isEmpty())
+        g.identify(mapOf("user_id" to "u-42", "name" to "Asha")); settle()
+        val ask = grantAsks.single()
+        assertEquals("u-42", ask.getJSONObject("identity").getString("value"))
+        assertEquals("read by the trait the kept settings name", "user_id", ask.getJSONObject("identity").getString("field"))
+        assertTrue(ask.getBoolean("grant_only"))
+
+        val id = place(g)
+        assertNull("still before this launch's settings", g.session)
+        assertEquals("the call carries the id its grant was asked for", ask.getString("callId"), id)
+        assertEquals("v1.grant$grants.sig", directMints.single().getString("grant"))
+        assertTrue("the web route minted nothing", webMints.isEmpty())
+        g.calls.end(); settingsArrive()
+    }
+
+    /** This launch's settings name the same trait: the grant in hand is the next call's, and nothing is asked again. */
+    @Test fun settingsThatNameTheSameTraitKeepTheGrantInHand() {
+        val g = openedAgain()
+        g.identify(mapOf("user_id" to "u-42")); settle()
+        val ask = grantAsks.single()
+        settingsArrive()
+        assertNotNull(g.session)
+        assertEquals("no second request", 1, grantAsks.size)
+        assertEquals(ask.getString("callId"), place(g))
+        assertEquals("v1.grant$grants.sig", directMints.single().getString("grant"))
+        assertTrue(webMints.isEmpty())
+        g.calls.end(); settle()
+    }
+
+    /** On its way as they arrive: still one request, and it serves the next call. */
+    @Test fun aGrantStillOnItsWayAsTheSettingsArriveIsNotAskedForTwice() {
+        val g = openedAgain()
+        g.identify(mapOf("user_id" to "u-42"))
+        clock.advance(0)
+        assertTrue("asked for, not answered yet", grantAsks.isEmpty() && queued.isNotEmpty())
+        settingsArrive()
+        assertEquals(1, grantAsks.size)
+        assertEquals(grantAsks.single().getString("callId"), place(g))
+        g.calls.end(); settle()
+    }
+
+    /**
+     * "Who is the user?" changed in the dashboard since the last launch: what
+     * was asked for under the old trait goes, whatever it read — here the same
+     * text under both — and the grant is asked for again under the new one.
+     */
+    @Test fun settingsThatNameAnotherTraitAskForTheGrantAgain() {
+        val g = openedAgain(now = session(field = "email"))
+        g.identify(mapOf("user_id" to "asha@example.com", "email" to "asha@example.com")); settle()
+        val first = grantAsks.single()
+        assertEquals("user_id", first.getJSONObject("identity").getString("field"))
+        settingsArrive()
+        assertEquals("asked for again", 2, grantAsks.size)
+        val second = grantAsks[1]
+        assertEquals("asha@example.com", second.getJSONObject("identity").getString("value"))
+        assertFalse("read by this launch's settings", second.getJSONObject("identity").has("field"))
+        assertNotEquals(first.getString("callId"), second.getString("callId"))
+        assertEquals("the next call is the new one's", second.getString("callId"), place(g))
+        assertEquals("v1.grant$grants.sig", directMints.single().getString("grant"))
+        g.calls.end(); settle()
+    }
+
+    /** The agent began to check its users since the last launch: a grant asked for without the proof goes, and is asked for again under what the agent asks now. */
+    @Test fun settingsThatNowAskForProofAskForTheGrantAgain() {
+        ownProofs()
+        val g = openedAgain(now = session().put("security", JSONObject("""{"user":{"verify":"report"}}""")))
+        g.identify(mapOf("user_id" to "u-42")); settle()
+        val first = grantAsks.single()
+        settingsArrive()
+        assertEquals("asked for again", 2, grantAsks.size)
+        assertNotEquals(first.getString("callId"), grantAsks[1].getString("callId"))
+        assertEquals(grantAsks[1].getString("callId"), place(g))
+        g.calls.end(); settle()
+    }
+
+    /** Someone else identified before the settings arrive: the first user's grant goes, and the call is the second's. */
+    @Test fun anotherUserIdentifiedBeforeTheSettingsHasAGrantOfTheirOwn() {
+        val g = openedAgain()
+        g.identify(mapOf("user_id" to "u-1")); settle()
+        g.identify(mapOf("user_id" to "u-2")); settle()
+        assertEquals(listOf("u-1", "u-2"), grantAsks.map { it.getJSONObject("identity").getString("value") })
+        assertEquals(grantAsks[1].getString("callId"), place(g))
+        assertEquals("v1.grant$grants.sig", directMints.single().getString("grant"))
+        g.calls.end(); settingsArrive()
+    }
+
+    /** An agent that checks the app, or its users: a grant without the proof is refused or signed under the wrong verdict, so it waits for this launch's settings, as before. */
+    @Test fun anAgentThatAsksForProofIsAskedForNothingOnTheKeptSettings() {
+        for (security in listOf("""{"user":{"verify":"report"}}""", """{"app":{"verify":"report"}}""", """{"app":{"verify":"enforce"},"user":{"verify":"enforce"}}""")) {
+            AppShared.reset(); kept.clear(); settingsHeld = false
+            val g = openedAgain(session().put("security", JSONObject(security)))
+            g.identify(mapOf("user_id" to "u-42")); settle()
+            assertTrue(security, grantsFor("u-42").isEmpty())
+            settingsArrive()
+        }
+    }
+
+    /** A copy an older SDK kept does not say which trait names the user, and one for calls over the WebSocket has no use for a grant: nothing is asked. */
+    @Test fun settingsThatCannotServeAGrantAskForNothing() {
+        val old = openedAgain(keptByAnOlderSdk = true)
+        old.identify(mapOf("user_id" to "u-42")); settle()
+        assertTrue("a copy an older SDK kept", grantAsks.isEmpty())
+        settingsArrive()
+        assertEquals("and one, once this launch's say who they are", 1, grantsFor("u-42").size)
+
+        AppShared.reset(); kept.clear()
+        val ws = openedAgain(session(audioTransport = "websocket"))
+        ws.identify(mapOf("user_id" to "u-42")); settle()
+        assertTrue("calls over the WebSocket", grantAsks.isEmpty())
+        settingsArrive()
+        assertTrue(grantAsks.isEmpty())
     }
 }

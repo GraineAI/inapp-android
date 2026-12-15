@@ -123,9 +123,9 @@ internal object AppShared {
         for (g in all()) g.identityTokenChanged()
     }
 
-    /** The trait the agent behind [publishableKey] identifies users by; null before its session (or with no such agent). */
+    /** The trait the agent behind [publishableKey] reads the user by now; null before its settings (or with no such agent). */
     fun identityFieldFor(publishableKey: String): String? =
-        all().firstOrNull { it.config.publishableKey == publishableKey }?.identityField()
+        all().firstOrNull { it.config.publishableKey == publishableKey }?.identityReadBy()
 
     /** Forget every agent and everything they shared: between tests, which make agents of their own. */
     fun reset() {

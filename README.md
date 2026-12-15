@@ -25,7 +25,7 @@ maven("https://maven.graine.ai") {
 
 // app/build.gradle.kts
 dependencies {
-    implementation("ai.graine:inapp-android:0.15.8")
+    implementation("ai.graine:inapp-android:0.15.9")
 }
 ```
 
@@ -33,6 +33,18 @@ The `maven` block asks [Graine's Maven repository](https://maven.graine.ai) for 
 libraries and the WebRTC engine under their calls, and nothing else. It has every version, with
 what it changed, its files and their signatures. If your builds download through a mirror or an
 allow-list, add the address there too ([how](https://www.graine.ai/docs/in-app/maven)).
+
+Then let Gradle check every file it gets from Graine. Once, in your project's root folder. If it has a
+`gradle/verification-metadata.xml` already, [keep that one and add to
+it](https://www.graine.ai/docs/in-app/maven#your-project-checks-its-dependencies-already) instead:
+
+```bash
+curl -fsS --create-dirs -o gradle/verification-keyring.keys https://www.graine.ai/gradle/verification-keyring.keys
+curl -fsS --create-dirs -o gradle/verification-metadata.xml https://www.graine.ai/gradle/verification-metadata.xml
+```
+
+Commit both files. From then on, a build stops at any file of the SDK that Graine did not sign ([what it
+checks](https://www.graine.ai/docs/in-app/maven#let-gradle-check-every-file)).
 
 Or build it from this repository: `./gradlew :graine-inapp:publishToMavenLocal`,
 then add `mavenLocal()` to your repositories.
@@ -331,8 +343,8 @@ ring, the call screen or the outcomes.
 
 ```kotlin
 dependencies {
-    implementation("ai.graine:inapp-android:0.15.8")
-    implementation("ai.graine:inapp-android-rtc:0.15.8")   // same version as the SDK
+    implementation("ai.graine:inapp-android:0.15.9")
+    implementation("ai.graine:inapp-android-rtc:0.15.9")   // same version as the SDK
 }
 ```
 
@@ -462,7 +474,7 @@ turns away any other app. To **require a verified app**, add Play Integrity
 ```kotlin
 // app/build.gradle.kts
 dependencies {
-    implementation("ai.graine:inapp-android:0.15.8")
+    implementation("ai.graine:inapp-android:0.15.9")
     implementation("com.google.android.play:integrity:1.4.0")
 }
 ```

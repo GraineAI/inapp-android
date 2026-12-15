@@ -138,6 +138,7 @@ internal object PlatformDirectHttp : RtcDirectHttp {
  *   warmCall    a ringing call's own grant, asked for apart, for its mint at the answer
  *   takeCallId  the call being placed takes the id the next call's grant was asked for
  *   mint        a call's credential from the gateway, or null for the web route
+ *               — and, for a call whose grant is still on its way, beside it (LateMint)
  *   webMinted   the grant a web route's answer brought, kept for its own call
  *
  * Thread-safe. Only [mint] blocks — on the call's own mint thread, for one
@@ -166,8 +167,19 @@ internal class RtcDirectMint(
      */
     private val tokens: (publishableKey: String) -> ClientTokens? = { key -> AppShared.all().firstOrNull { it.config.publishableKey == key }?.clientTokens },
 ) {
-    /** What a grant was asked for — the key, who the user is, which call. A grant is used for exactly this and nothing else. */
+    /** What a grant was asked for — the key, who the user is ([who]), which call. A grant is used for exactly this and nothing else. */
     private data class GrantKey(val publishableKey: String, val identity: IdentityEnvelope?, val callId: String?)
+
+    /**
+     * Who the user is, less whose settings said which trait names them: a grant
+     * asked for on the settings an earlier launch kept serves the call placed
+     * once this launch's are here. When those name another trait, the agent
+     * lets its grants go ([forgetGrants]).
+     */
+    private fun who(identity: IdentityEnvelope?): IdentityEnvelope? = identity?.copy(keptField = null)
+
+    /** A call's mint that began while its grant was on its way ([mint]): [wanted] while the call still has no credential, [answer] what the gateway said. Any thread. */
+    class LateMint(val wanted: () -> Boolean, val answer: (HttpReply) -> Unit)
 
     /** A grant in hand: when it lapses and when it is due for renewal, on the wall clock. */
     private class Held(val offer: RtcGrantOffer, val lapsesAt: Long, val renewAt: Long)
@@ -186,8 +198,10 @@ internal class RtcDirectMint(
     private val next = HashMap<String, GrantKey>()
     /** The next call's grant on its way, per publishable key: one request at a time. */
     private val fetching = HashMap<String, GrantKey>()
-    /** Ringing calls' grants on their way. */
+    /** Named calls' grants on their way: a ringing call's, and one whose call was placed before it landed ([takeCallId]). */
     private val fetchingCalls = HashSet<GrantKey>()
+    /** The calls dialling while their grant is on its way: what each does when it lands ([mint], null: it never did). */
+    private val landing = HashMap<GrantKey, (Held?) -> Unit>()
     /** Ringing calls whose grant is wanted, until their own mint's answer says whether it carried one. */
     private val wantedCalls = HashSet<GrantKey>()
     /** No grant request before this, per publishable key: the web route said to wait. */
@@ -235,8 +249,8 @@ internal class RtcDirectMint(
         val now = clock()
         if (restUntil?.let { now < it } == true) return@synchronized false
         if (publishableKey in unoffered || (quietUntil[publishableKey] ?: 0L) > now) return@synchronized false
-        if (fetching[publishableKey]?.identity == identity) return@synchronized false
-        val h = next[publishableKey]?.takeIf { it.identity == identity }?.let { held[it] }
+        if (fetching[publishableKey]?.let { it.identity == who(identity) } == true) return@synchronized false
+        val h = next[publishableKey]?.takeIf { it.identity == who(identity) }?.let { held[it] }
         h == null || needsGrant(h, now)
     }
 
@@ -255,7 +269,7 @@ internal class RtcDirectMint(
             if (fromApp) forgetOthers(publishableKey, identity)
             if (resting(now, probeNow)) return@synchronized null
             val kept = next[publishableKey]
-            if (!fromApp && kept != null && kept.identity != identity) return@synchronized null
+            if (!fromApp && kept != null && kept.identity != who(identity)) return@synchronized null
             val h = kept?.let { held[it] }
             when {
                 h != null && !needsGrant(h, now) -> {
@@ -265,11 +279,11 @@ internal class RtcDirectMint(
                 publishableKey in fetching || publishableKey in unoffered -> null
                 (quietUntil[publishableKey] ?: 0L) > now -> null
                 // Renewed, a grant keeps its call id: it is for the same next call.
-                else -> GrantKey(publishableKey, identity, kept?.callId ?: newCallId()).also { fetching[publishableKey] = it }
+                else -> GrantKey(publishableKey, who(identity), kept?.callId ?: newCallId()).also { fetching[publishableKey] = it }
             }
         }
         launch(probeNow)
-        if (ask != null) background { fetch(baseUrl, ask, forNext = true, tokenAsked = fromApp) }
+        if (ask != null) background { fetch(baseUrl, ask, identity, forNext = true, tokenAsked = fromApp) }
     }
 
     /**
@@ -285,7 +299,7 @@ internal class RtcDirectMint(
         val probeNow = ArrayList<Pair<String, Probe>>()
         val ask = synchronized(lock) {
             if (resting(now, probeNow)) return@synchronized null
-            val key = GrantKey(publishableKey, identity, callId)
+            val key = GrantKey(publishableKey, who(identity), callId)
             val h = held[key]
             when {
                 h != null && !needsGrant(h, now) -> null
@@ -295,7 +309,7 @@ internal class RtcDirectMint(
             }
         }
         launch(probeNow)
-        if (ask != null) background { fetch(baseUrl, ask, forNext = false) }
+        if (ask != null) background { fetch(baseUrl, ask, identity, forNext = false) }
     }
 
     /**
@@ -306,12 +320,14 @@ internal class RtcDirectMint(
      * agent without `app://`) pauses this key's grant requests for a while; an
      * answer saying the web route signs none for the key stops them, until one
      * of its answers brings a grant after all. [tokenAsked]: the agent held it
-     * back for the user's token already (GraineInApp.warmNextCall).
+     * back for the user's token already (GraineInApp.warmNextCall). [identity]:
+     * who the request names, as it was read.
      */
-    private fun fetch(baseUrl: String, ask: GrantKey, forNext: Boolean, tokenAsked: Boolean = false) {
+    private fun fetch(baseUrl: String, ask: GrantKey, identity: IdentityEnvelope?, forNext: Boolean, tokenAsked: Boolean = false) {
         var offer: RtcGrantOffer? = null
         var waitMs: Long? = null
         var signsNone = false
+        val asked = clock()
         try {
             // Through the one door (the app's declaration and proofs, the user's token and pass), and an rtc-session
             // request like the mint's, so it carries the agent's server token the same way. The next call's grant the
@@ -320,7 +336,7 @@ internal class RtcDirectMint(
             // without, as before; a ringing call's own grant never does.
             val url = baseUrl.trimEnd('/') + RtcMint.PATH
             val agentTokens = runCatching { tokens(ask.publishableKey) }.getOrNull()
-            val reply = EmbedRequest.send(url, grantBody(ask), tokens = agentTokens, newConnection = true, forARing = !forNext, tokenAsked = tokenAsked) { json -> http.post(url, json, WEB_TIMEOUT_MS) }
+            val reply = EmbedRequest.send(url, grantBody(ask, identity), tokens = agentTokens, newConnection = true, forARing = !forNext, tokenAsked = tokenAsked) { json -> http.post(url, json, WEB_TIMEOUT_MS) }
             if (reply.code == 200) {
                 offer = RtcGrantOffer.of(reply.body)
                 if (offer == null) {
@@ -339,22 +355,23 @@ internal class RtcDirectMint(
         val now = clock()
         val got = offer
         val probeNow = ArrayList<Pair<String, Probe>>()
-        synchronized(lock) {
-            // A request made for another user while it was on its way is no longer this key's to answer.
-            val current = if (forNext) fetching[ask.publishableKey] == ask else ask in fetchingCalls
-            if (forNext) {
-                if (current) fetching.remove(ask.publishableKey)
-            } else {
-                fetchingCalls.remove(ask)
-            }
+        val waiting = synchronized(lock) {
+            // Whose it is now: the next call's still, a call's that was placed or rang meanwhile — or nobody's, a request
+            // made for another user while it was on its way.
+            val nextCalls = fetching[ask.publishableKey] == ask
+            if (nextCalls) fetching.remove(ask.publishableKey)
+            val aCalls = fetchingCalls.remove(ask)
             waitMs?.let { quietUntil[ask.publishableKey] = now + it }
             if (signsNone) unoffered += ask.publishableKey
-            if (current && got != null) {
+            if (got != null && (nextCalls || aCalls)) {
+                note("grant: for ${if (nextCalls) "the next call" else "this call"}, ${now - asked} ms")
                 keep(ask, got, now, probeNow)
-                if (forNext) next[ask.publishableKey] = ask
+                if (nextCalls) next[ask.publishableKey] = ask
             }
+            landing.remove(ask)?.let { it to held[ask] }
         }
         launch(probeNow)
+        waiting?.let { (go, h) -> go(h) }
     }
 
     /**
@@ -362,8 +379,8 @@ internal class RtcDirectMint(
      * mint for [ask] carries: the mint's own body, less its session id — and
      * without variables, which a grant does not carry.
      */
-    private fun grantBody(ask: GrantKey): JSONObject =
-        RtcMint.body(ask.publishableKey, "", emptyMap(), ask.identity, ask.callId).apply {
+    private fun grantBody(ask: GrantKey, identity: IdentityEnvelope?): JSONObject =
+        RtcMint.body(ask.publishableKey, "", emptyMap(), identity, ask.callId).apply {
             remove("session_id")
             put("grant_only", true)
         }
@@ -371,11 +388,13 @@ internal class RtcDirectMint(
     /**
      * The id the call about to be placed takes: the one [publishableKey]'s
      * next-call grant was asked for, when that grant is [identity]'s and has
-     * life enough left. The grant is that call's from now on; the next call's
-     * is fetched once this call's mint is done ([mint]), so nothing travels
-     * beside it. Null: the call takes an id of its own and mints through the
-     * web route, as before — as every call does while resting, the grant kept
-     * for after.
+     * life enough left — or is still on its way, as in the first seconds after
+     * the app opens: the call mints through the web route at once, and with
+     * the grant if it lands first ([LateMint]). The grant is that call's
+     * from now on; the next call's is fetched once this call's mint is done
+     * ([mint]), so nothing travels beside it. Null: the call takes an id of its
+     * own and mints through the web route, as before — as every call does while
+     * resting, the grant kept for after.
      */
     fun takeCallId(publishableKey: String, identity: IdentityEnvelope?): String? {
         val now = clock()
@@ -383,10 +402,14 @@ internal class RtcDirectMint(
         val id = synchronized(lock) {
             forgetOthers(publishableKey, identity)
             if (resting(now, probeNow)) return@synchronized null
-            val kept = next[publishableKey] ?: return@synchronized null
-            val h = held[kept]
-            if (h == null || !usable(h, now)) return@synchronized null
+            val coming = fetching[publishableKey]
+            val kept = next[publishableKey]?.takeIf { k -> held[k]?.let { usable(it, now) } == true } ?: coming ?: return@synchronized null
             next.remove(publishableKey)
+            // On its way for this very call, its first or a renewal: this call's when it lands, never the next one's too.
+            if (coming == kept) {
+                fetching.remove(publishableKey)
+                fetchingCalls += kept
+            }
             kept.callId
         }
         launch(probeNow)
@@ -401,29 +424,54 @@ internal class RtcDirectMint(
      * make in the same words and is read exactly as its answer. Null for
      * everything else, and the web route mints: resting, no grant for this call,
      * one about to lapse, a route the gateway has not said yes on, a grant
-     * refused or spent, no answer. Blocks for one short request at most (and a
-     * probe already on its way — never once [dialling] says the call is being
-     * dialled: the user is waiting then, and the web route does not keep them).
+     * refused or spent, no answer. Blocks for one short request at most (and,
+     * for a call that rings, a probe already on its way — never once [dialling]
+     * says the call is being dialled: the user is waiting then).
+     *
+     * [late]: a call placed in the seconds after the app opened finds its own
+     * grant still on its way, or the gateway's yes ([probeReady]). The answer is
+     * null at once then, and the web route mints as ever — and the credential
+     * is asked for at the gateway too, the moment the grant is here; [late]
+     * hears it. Whichever comes first is the call's: nothing waits, and a grant
+     * that never lands, or one the gateway does not take, changes nothing.
      */
-    fun mint(request: RtcCallRequest, sessionId: String, dialling: () -> Boolean = { false }): HttpReply? {
-        val key = GrantKey(request.publishableKey, request.identity, request.callId)
+    fun mint(request: RtcCallRequest, sessionId: String, late: LateMint? = null, dialling: () -> Boolean = { false }): HttpReply? {
+        val key = GrantKey(request.publishableKey, who(request.identity), request.callId)
         val now = clock()
         val probeNow = ArrayList<Pair<String, Probe>>()
-        val (isResting, h) = synchronized(lock) { resting(now, probeNow) to held[key] }
+        var isResting = false
+        var coming = false
+        val h = synchronized(lock) {
+            isResting = resting(now, probeNow)
+            val inHand = held[key]
+            if (!isResting && inHand == null && late != null && key in fetchingCalls) {
+                coming = true
+                landing[key] = { landed ->
+                    // No wait for the gateway's probe: the web route's request is on its way too. Then the next call's grant.
+                    if (landed != null && late.wanted() && usable(landed, clock())) runCatching { askGateway(request, sessionId, key, landed) }.getOrNull()?.let(late.answer)
+                    warmNext(request.baseUrl, request.publishableKey, request.identity, fromApp = false)
+                }
+            }
+            inHand
+        }
         launch(probeNow)
         if (isResting) {
             note("mint: resting; via the web route")
             return null
         }
+        if (coming) {
+            note("mint: this call's grant is on its way; via the web route meanwhile")
+            return null
+        }
         // Then the next call's grant — fetched if none came, renewed when due — so no call waits on one.
         try {
-            return mintNow(request, sessionId, key, h, now, dialling)
+            return mintNow(request, sessionId, key, h, now, late, dialling)
         } finally {
             warmNext(request.baseUrl, request.publishableKey, request.identity, fromApp = false)
         }
     }
 
-    private fun mintNow(request: RtcCallRequest, sessionId: String, key: GrantKey, h: Held?, now: Long, dialling: () -> Boolean): HttpReply? {
+    private fun mintNow(request: RtcCallRequest, sessionId: String, key: GrantKey, h: Held?, now: Long, late: LateMint?, dialling: () -> Boolean): HttpReply? {
         if (h == null) {
             note("mint: no grant for this call; via the web route")
             return null
@@ -433,7 +481,16 @@ internal class RtcDirectMint(
             note("mint: the grant is about to lapse; via the web route")
             return null
         }
-        if (!probeReady(h.offer.url, dialling)) return null
+        // A call the user placed waits for no probe: both roads, when [late] can hear the second.
+        if (probeReady(h.offer.url) { dialling() || (late != null && !request.rang) }) return askGateway(request, sessionId, key, h)
+        if (late != null && synchronized(lock) { restUntil == null }) background {
+            if (late.wanted()) runCatching { askGateway(request, sessionId, key, h) }.getOrNull()?.let(late.answer)
+        }
+        return null
+    }
+
+    /** The credential itself, from the gateway with [h] — or a gate's refusal; null when the web route is to mint. Blocks for one short request. */
+    private fun askGateway(request: RtcCallRequest, sessionId: String, key: GrantKey, h: Held): HttpReply? {
         val body = JSONObject().put("grant", h.offer.grant).put("session_id", sessionId).put(RtcMint.AUDIO_READY_SIGNAL, true)
         // The variables travel with the credential, as they do through the web route: the gateway cleans them by the same rule.
         if (request.variables.isNotEmpty()) body.put("variables", JSONObject(request.variables as Map<*, *>))
@@ -499,7 +556,7 @@ internal class RtcDirectMint(
      * costs the web route one request, not two. Sends nothing itself.
      */
     fun expectCall(publishableKey: String, identity: IdentityEnvelope?, callId: String) {
-        synchronized(lock) { wantedCalls += GrantKey(publishableKey, identity, callId) }
+        synchronized(lock) { wantedCalls += GrantKey(publishableKey, who(identity), callId) }
     }
 
     /**
@@ -512,7 +569,7 @@ internal class RtcDirectMint(
      * refused the call: a call refused at its mint gains nothing from a grant.
      */
     fun webMinted(request: RtcCallRequest, reply: HttpReply?) {
-        val key = GrantKey(request.publishableKey, request.identity, request.callId)
+        val key = GrantKey(request.publishableKey, who(request.identity), request.callId)
         val offer = reply?.takeIf { it.code == 200 }?.let { RtcGrantOffer.of(it.body) }
         val now = clock()
         val probeNow = ArrayList<Pair<String, Probe>>()
@@ -553,7 +610,7 @@ internal class RtcDirectMint(
         }
         launch(probeNow)
         if (p == null) {
-            note("mint: the gateway has not said whether it takes grants; via the web route")
+            note("mint: the gateway has not said whether it takes grants; via the web route meanwhile")
             return false
         }
         var waited = 0L
@@ -561,7 +618,7 @@ internal class RtcDirectMint(
             if (p.done.await(PROBE_SLICE_MS, TimeUnit.MILLISECONDS)) break
             waited += PROBE_SLICE_MS
         }
-        if (!p.ready && dialling()) note("mint: dialling, and the gateway's answer is still on its way; via the web route")
+        if (!p.ready && dialling()) note("mint: dialling, and the gateway has not said yet whether it takes grants; via the web route meanwhile")
         return p.ready
     }
 
@@ -671,7 +728,9 @@ internal class RtcDirectMint(
     /**
      * The identity token changed for [publishableKey]: every grant kept for
      * it — signed under the verdict the old token had — goes, with the next
-     * call's on its way; the next warm-up asks again, with the new token.
+     * call's on its way; the next warm-up asks again, with the new token. The
+     * same when this launch's settings name the user by another trait than the
+     * kept ones a grant was asked for on.
      */
     fun forgetGrants(publishableKey: String) {
         synchronized(lock) {
@@ -679,17 +738,20 @@ internal class RtcDirectMint(
             next.remove(publishableKey)
             fetching.remove(publishableKey)
             fetchingCalls.removeAll { it.publishableKey == publishableKey }
+            landing.keys.removeAll { it.publishableKey == publishableKey }
         }
     }
 
     // ── bookkeeping ─────────────────────────────────────────────────────────
 
     /** Another user's grants for [publishableKey] go, with any being fetched for them. Under [lock]. */
-    private fun forgetOthers(publishableKey: String, identity: IdentityEnvelope?) {
+    private fun forgetOthers(publishableKey: String, user: IdentityEnvelope?) {
+        val identity = who(user)
         held.keys.removeAll { it.publishableKey == publishableKey && it.identity != identity }
         next[publishableKey]?.let { if (it.identity != identity) next.remove(publishableKey) }
         fetching[publishableKey]?.let { if (it.identity != identity) fetching.remove(publishableKey) }
         fetchingCalls.removeAll { it.publishableKey == publishableKey && it.identity != identity }
+        landing.keys.removeAll { it.publishableKey == publishableKey && it.identity != identity }
         wantedCalls.removeAll { it.publishableKey == publishableKey && it.identity != identity }
     }
 

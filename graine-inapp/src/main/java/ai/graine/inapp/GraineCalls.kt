@@ -692,6 +692,9 @@ class GraineCalls internal constructor(
         GraineInApp.endWebViewCalls()
         val vars = VariableStore.flatten(variables).mapValues { Masking.mask(it.value) }
         val callReason = reason?.takeIf { it.isNotBlank() }
+        // Tapped before this launch's settings are here: the ones kept on the device say who the user is, from now — in
+        // the id this call takes and what is minted at the tap as in the call itself ([connect]).
+        with.standIn()
         // Prepared for exactly this call (prepareCall): it dials at once, under the id it was prepared with. Else the id
         // its warm grant was asked for, when the agent holds one: the call mints at the telephony gateway (RtcDirect.kt).
         val id = transports.takePrepared(with, callReason, vars) ?: with.nextCallId() ?: CallIds.next()
@@ -933,6 +936,22 @@ class GraineCalls internal constructor(
         }
     }
 
+    /** The call waiting for this launch's settings, by its id ([connect]): one wait a call. Main thread. */
+    private var settingsWait: String? = null
+
+    /**
+     * WHAT THE CALL STARTS ON: this launch's settings, or until they are here
+     * the ones kept on the device, standing in for them in full
+     * ([GraineInApp.standIn]). At once, and the user's, whether the customer
+     * placed the call or answered a ring: the network refreshes the settings
+     * behind it, and no call waits for settings the phone has a copy of. With
+     * none kept (the app's first launch), the call waits for the network.
+     *
+     * One copy cannot say who the user is: the one an SDK before 0.15.9 kept.
+     * On the first launch after that update, a call placed for a user the app
+     * has named gives this launch's settings — on their way since the app
+     * opened — [OLD_COPY_WAIT_MS] to say it, then starts on the copy.
+     */
     private fun connect() {
         val c = machine.call ?: return
         // Talk, then call: the web view's call lets go of the phone's audio before this call takes it.
@@ -946,17 +965,34 @@ class GraineCalls internal constructor(
         }
         // The call's own agent: its session, its key, who it knows the user as, its actions and its view of the screen.
         val graine = agentFor(c.callId)
-        // This launch's session, or the one kept on the device, starts the call now; the network refreshes it behind.
-        CallAgentIds.now(graine.session, graine.cachedSession)?.let { ids ->
-            open(c, graine, ids)
+        val answered = c.direction == GraineCall.Direction.INCOMING
+        if ((answered || !graine.userUnread()) && startOnWhatIsHere(c, graine)) {
             graine.loadSession { }
             return
         }
-        graine.loadSession { s ->
-            if (machine.call?.callId != c.callId || machine.state != GraineCallState.CONNECTING || session != null) return@loadSession
-            if (s == null) { ending(CallEnd.FAILED); machine.fail("The agent could not be loaded."); return@loadSession }
-            open(c, graine, CallAgentIds.of(s))
+        // Asked again as it waits (its service is up): the wait is the one begun at the tap.
+        if (settingsWait == c.callId) return
+        settingsWait = c.callId
+        if (CallAgentIds.now(graine.session, graine.cachedSession) != null) {
+            main.postDelayed({ if (toStart(c)) startOnWhatIsHere(c, graine) }, OLD_COPY_WAIT_MS)
         }
+        graine.loadSession { s ->
+            if (!toStart(c)) return@loadSession
+            if (s != null) open(c, graine, CallAgentIds.of(s))
+            else if (!startOnWhatIsHere(c, graine)) { ending(CallEnd.FAILED); machine.fail("The agent could not be loaded.") }
+        }
+    }
+
+    /** [c] is the call in progress, and its conversation has not started. */
+    private fun toStart(c: GraineCall): Boolean =
+        machine.call?.callId == c.callId && machine.state == GraineCallState.CONNECTING && session == null
+
+    /** [c] started on this launch's settings, or on the ones kept on the device, standing in for them; false when neither can start a call. */
+    private fun startOnWhatIsHere(c: GraineCall, graine: GraineInApp): Boolean {
+        val ids = CallAgentIds.now(graine.session, graine.cachedSession) ?: return false
+        graine.standIn()
+        open(c, graine, ids)
+        return true
     }
 
     /** A web view call let go of the phone's audio: a call that waited for it ([connect]) goes on, once none holds it. */
@@ -974,7 +1010,7 @@ class GraineCalls internal constructor(
 
     /** Call [c]'s conversation with [graine]'s agent, at [ids]. Main thread. */
     private fun open(c: GraineCall, graine: GraineInApp, ids: CallAgentIds) {
-        if (machine.call?.callId != c.callId || machine.state != GraineCallState.CONNECTING || session != null) return
+        if (!toStart(c)) return
         // The loudspeaker unless the customer chose otherwise or a headset is there ([speakerByDefault]); the route says where it went.
         route = phone.route(
             { i -> onMain { interrupted(c.callId, i) } },
@@ -1509,6 +1545,8 @@ class GraineCalls internal constructor(
          * page that never confirms. A page confirms in a fraction of a second.
          */
         internal const val WEB_CALL_RELEASE_MS = 5_000L
+        /** How long a call placed on the first launch after the update waits for settings that say who the user is, when an older SDK's copy could start it ([connect]). */
+        internal const val OLD_COPY_WAIT_MS = 1_000L
         /** How long after the call is up the route and focus are applied again if none of the agent's audio was heard. */
         internal const val AUDIO_CHECK_MS = 3_000L
         /** How many calls' agents are remembered: the one in progress, and the few before it whose outcomes may still be reported. */

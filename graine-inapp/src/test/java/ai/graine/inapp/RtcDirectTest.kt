@@ -29,7 +29,9 @@ import java.util.concurrent.TimeUnit
  * forgotten; a ringing call's own grant; the probe asked before anything
  * relies on it; and the ten-minute rest — two requests in a row with no
  * answer, two refused grants, a gateway that says no — after which every
- * route is asked again and the grants in hand are still there.
+ * route is asked again and the grants in hand are still there. A call placed
+ * while its grant is still on its way asks both roads at once, and the first
+ * credential is its own.
  */
 class RtcDirectTest {
     private val web = "https://www.graine.ai"
@@ -107,7 +109,7 @@ class RtcDirectTest {
     private val log = mutableListOf<String>()
     private val steps = mutableListOf<String>()
 
-    private fun env() = RtcEnv(
+    private fun env(io: (() -> Unit) -> Unit = { it() }) = RtcEnv(
         scheduler = sched,
         createPeer = { _, l -> FakePeer().also { it.listener = l; peers += it } },
         http = HttpPost { url, json ->
@@ -115,7 +117,7 @@ class RtcDirectTest {
             webMints += JSONObject(json)
             webReply()
         },
-        io = { it() },
+        io = io,
         openSip = { url, protocols, l ->
             FakeSipSocket().also { s -> s.url = url; s.protocols = protocols; s.listener = l; sipSockets += s; sched.post { s.open() } }
         },
@@ -221,6 +223,267 @@ class RtcDirectTest {
         assertEquals("its own id, from the push: the web route", 1, webMints.size)
         assertTrue(hosts.directMints.isEmpty())
         assertEquals("the next call's grant is still the next call's", "call_next_1", direct.takeCallId(key, user))
+    }
+
+    // ── a call placed while its grant is still on its way (the first seconds after the app opens) ──
+
+    /** The next call's grant asked for, its answer not here yet: each item runs one request kept waiting. */
+    private fun warmHeld(): MutableList<() -> Unit> {
+        val held = mutableListOf<() -> Unit>()
+        direct = fresh(background = { held += it })
+        direct.warm(web, key, user)
+        assertEquals(1, held.size)
+        return held
+    }
+
+    /** A credential told apart by its SIP user: whose answer the call took. */
+    private fun credentialFor(name: String) = HttpReply(200, credential().put("username", name).toString())
+    private fun registeredAs() = sipSockets.single().requests("REGISTER").first().header("From").orEmpty().substringAfter("sip:").substringBefore("@")
+
+    @Test fun aCallPlacedWhileItsGrantIsOnItsWayAsksBothRoadsAndTheFirstCredentialIsItsOwn() {
+        val held = warmHeld()
+        val id = direct.takeCallId(key, user)
+        assertEquals("the id its grant is being asked for", "call_next_1", id)
+        hosts.directReply = { credentialFor("web-GATEWAY") }
+        webReply = { held.removeAt(0)(); credentialFor("web-ROUTE") }   // the grant lands while the web route is still answering
+        val s = prepared(id)
+        assertEquals("the web route was asked at once, as ever", 1, webMints.size)
+        assertEquals(id, webMints.single().getString("callId"))
+        assertEquals("and the gateway with the grant that landed", "v1.grant1.sig", hosts.directMints.single().getString("grant"))
+        assertEquals("for the same call", s.sessionId, hosts.directMints.single().getString("session_id"))
+        assertEquals(s.sessionId, webMints.single().getString("session_id"))
+        // One call, one credential: the gateway's, which came first. The web route's, later, is nobody's.
+        assertEquals(1, steps.count { it.startsWith("mint: ") })
+        assertTrue(steps.single { it.startsWith("mint: ") }.contains("(direct)"))
+        assertEquals("web-GATEWAY", registeredAs())
+        peers.single().candidate("srflx"); pump()
+        s.dial(deps, listener); pump()
+        peers.single().ice("connected"); pump()
+        assertEquals(listOf("media"), log)
+        // Nobody else is ever given that call's id, and the next call's grant follows this one's mint.
+        held.toList().forEach { it() }
+        assertEquals("call_next_2", hosts.grantAsks.last().getString("callId"))
+        assertEquals("call_next_2", direct.takeCallId(key, user))
+    }
+
+    @Test fun theWebRoutesCredentialFirstAsksTheGatewayForNothing() {
+        val held = warmHeld()
+        val id = direct.takeCallId(key, user)
+        webReply = { credentialFor("web-ROUTE") }
+        prepared(id)
+        assertEquals("web-ROUTE", registeredAs())
+        held.removeAt(0)()
+        assertTrue("the call has its credential: none is minted for nobody", hosts.directMints.isEmpty())
+        assertEquals(1, steps.count { it.startsWith("mint: ") })
+        // The gateway's probe answers, and the next call's grant is asked for. The one that landed is still that call's, for its redial.
+        held.toList().forEach { it() }
+        assertEquals("call_next_2", hosts.grantAsks.last().getString("callId"))
+        assertNotNull(direct.mint(request(id), sid))
+        assertEquals("v1.grant1.sig", hosts.directMints.single().getString("grant"))
+        assertEquals("call_next_2", direct.takeCallId(key, user))
+    }
+
+    @Test fun aGrantThatNeverLandsOrIsNotTakenLeavesTheCallToTheWebRoute() {
+        // The web route refuses the grant request.
+        var held = warmHeld()
+        hosts.grantReply = { HttpReply(429, "{\"code\":\"rate_limited\"}") }
+        webReply = { held.removeAt(0)(); credentialFor("web-ROUTE") }
+        prepared(direct.takeCallId(key, user))
+        assertTrue(hosts.directMints.isEmpty())
+        assertEquals("web-ROUTE", registeredAs())
+
+        // The gateway refuses the grant: the same, whichever answers first.
+        hosts.grantReply = { HttpReply(200, JSONObject().put("direct", offer()).toString()) }
+        hosts.directReply = { HttpReply(401, "{\"code\":\"grant_invalid\"}") }
+        sipSockets.clear(); steps.clear()
+        held = warmHeld()
+        prepared(direct.takeCallId(key, user))
+        assertEquals(1, hosts.directMints.size)
+        assertEquals(1, steps.count { it.startsWith("mint: ") })
+        assertEquals("web-ROUTE", registeredAs())
+
+        // And so does a gateway with no answer at all.
+        hosts.directReply = { throw IOException("timed out") }
+        sipSockets.clear(); steps.clear()
+        held = warmHeld()
+        prepared(direct.takeCallId(key, user))
+        assertEquals("web-ROUTE", registeredAs())
+    }
+
+    @Test fun aGatesRefusalThatComesFirstIsTheCallsAnswer() {
+        val held = warmHeld()
+        hosts.directReply = { HttpReply(409, "{\"detail\":\"This agent is switched off.\",\"code\":\"agent_off\"}") }
+        webReply = { held.removeAt(0)(); credentialFor("web-ROUTE") }
+        val s = prepared(direct.takeCallId(key, user))
+        s.dial(deps, listener); pump()
+        assertEquals(listOf("refused close 4409 agent_off: This agent is switched off."), log)
+        assertTrue("and nothing is dialled on the other road's credential", sipSockets.isEmpty())
+    }
+
+    @Test fun aCallHungUpBeforeItsGrantLandsMintsNothingAtTheGateway() {
+        val held = warmHeld()
+        val work = mutableListOf<() -> Unit>()
+        val s = RtcCallSession(request(direct.takeCallId(key, user)), env(io = { work += it }))
+        webReply = { s.hangUp(); pump(); held.removeAt(0)(); credentialFor("web-ROUTE") }
+        s.prepare(); pump()
+        work.removeAt(0)(); pump()
+        assertEquals(1, webMints.size)
+        assertTrue("the call is over: no credential for it", hosts.directMints.isEmpty())
+        assertTrue(sipSockets.isEmpty())
+    }
+
+    @Test fun anotherUserMeanwhileLetsTheWaitingCallsGrantGo() {
+        val held = warmHeld()
+        val id = direct.takeCallId(key, user)
+        webReply = { direct.warm(web, key, user.copy(value = "u-77")); held.removeAt(0)(); credentialFor("web-ROUTE") }
+        prepared(id)
+        assertTrue("the first user's grant mints nothing once another is here", hosts.directMints.isEmpty())
+        assertEquals("web-ROUTE", registeredAs())
+    }
+
+    @Test fun aRenewalOnItsWayGoesWithTheCallThatTakesItsIdAndNeverToTheNextOneToo() {
+        val held = mutableListOf<() -> Unit>()
+        var hold = false
+        direct = fresh(background = { if (hold) held += it else it() })
+        direct.warm(web, key, user)
+        now += 8 * 60_000L
+        hold = true
+        direct.warm(web, key, user)                                        // past half its life: renewed, for the same next call
+        assertEquals("call_next_1", hosts.grantAsks.single().getString("callId"))
+        val id = direct.takeCallId(key, user)                              // a call is placed before the renewal is here
+        assertEquals("call_next_1", id)
+        assertNull("two calls never share an id", direct.takeCallId(key, user))
+        hold = false
+        held.toList().forEach { it() }
+        assertEquals("call_next_1", hosts.grantAsks.last().getString("callId"))
+        assertNull("the renewal is the first call's", direct.takeCallId(key, user))
+        prepared(id)
+        assertEquals("v1.grant2.sig", hosts.directMints.single().getString("grant"))
+        assertEquals("call_next_2", direct.takeCallId(key, user))
+    }
+
+    // ── a web route with no answer yet ──
+
+    /** What the web route does, ask by ask: the first stands [stuckMs] before it answers, as a request the network lost does. */
+    private fun stuck(stuckMs: Long, second: () -> HttpReply, first: () -> HttpReply = { credentialFor("web-FIRST") }) {
+        var n = 0
+        webReply = { if (++n == 1) { sched.advance(stuckMs); first() } else second() }
+    }
+
+    @Test fun aWebRouteWithNoAnswerIsAskedOnceMoreAndTheFirstCredentialIsTheCalls() {
+        stuck(1_500, second = { credentialFor("web-SECOND") })
+        val s = prepared("sc_1")
+        assertEquals("asked once more", 2, webMints.size)
+        assertEquals("the same call, the same session", webMints[0].toString(), webMints[1].toString())
+        assertEquals(s.sessionId, webMints[1].getString("session_id"))
+        assertEquals("web-SECOND", registeredAs())
+        assertEquals("one call, one credential", 1, steps.count { it.startsWith("mint: ") && it.contains("ICE server") })
+        assertEquals(1, steps.count { it == "mint: no answer from the web route after 1500 ms: asked once more" })
+        s.dial(deps, listener); pump()
+        peers.single().candidate("srflx"); pump()
+        peers.single().ice("connected"); pump()
+        assertEquals(listOf("media"), log)
+    }
+
+    @Test fun anAnswerInTimeAsksForNothingMore() {
+        stuck(1_499, second = { throw AssertionError("asked again") })
+        prepared("sc_1")
+        sched.advance(60_000); pump()
+        assertEquals(1, webMints.size)
+        assertEquals("web-FIRST", registeredAs())
+
+        // Nor does a call hung up meanwhile.
+        sipSockets.clear(); webMints.clear()
+        val s = RtcCallSession(request("sc_2"), env())
+        stuck(1_500, second = { throw AssertionError("asked again") }, first = { credentialFor("web-FIRST") })
+        val first = webReply
+        webReply = { s.hangUp(); first() }
+        s.prepare(); pump()
+        assertEquals(1, webMints.size)
+        assertTrue(sipSockets.isEmpty())
+    }
+
+    @Test fun theSecondAskBringsOnlyACredentialAndTheFirstOnesAnswerStands() {
+        // Too many requests, an error of the server's, no answer at all: the first request is still on its way, and is the call's.
+        for (second in listOf<() -> HttpReply>({ HttpReply(429, "{\"code\":\"rate_limited\"}") }, { HttpReply(502, "") }, { throw IOException("timed out") })) {
+            sipSockets.clear(); webMints.clear(); steps.clear()
+            stuck(4_000, second)
+            prepared("sc_1")
+            assertEquals("once more, and never a third time", 2, webMints.size)
+            assertEquals("web-FIRST", registeredAs())
+        }
+        // A gate's refusal is the first request's to bring, as ever.
+        sipSockets.clear(); log.clear()
+        stuck(4_000, second = { HttpReply(502, "") }, first = { HttpReply(409, "{\"detail\":\"This agent is switched off.\",\"code\":\"agent_off\"}") })
+        val s = prepared("sc_1")
+        s.dial(deps, listener); pump()
+        assertEquals(listOf("refused close 4409 agent_off: This agent is switched off."), log)
+        assertTrue(sipSockets.isEmpty())
+    }
+
+    @Test fun aCallWithAGrantInHandNeverNeedsTheSecondAsk() {
+        direct.warm(web, key, user)
+        prepared(direct.takeCallId(key, user))
+        sched.advance(60_000); pump()
+        assertTrue("minted at the gateway: the web route is asked for nothing", webMints.isEmpty())
+    }
+
+    /** A grant in hand, and the gateway's yes to grants still on its way: what each held item runs. The grant's own request is answered at once. */
+    private fun probeHeld(): MutableList<() -> Unit> {
+        val held = mutableListOf<() -> Unit>()
+        var asked = 0
+        direct = fresh(background = { if (++asked == 1) it() else held += it })
+        direct.warm(web, key, user)
+        assertEquals("the grant is in hand, its probe on its way", 1, held.size)
+        return held
+    }
+
+    @Test fun aCallPlacedBeforeTheGatewaySaidItTakesGrantsWaitsForNothingAndAsksBothRoads() {
+        val held = probeHeld()
+        val id = direct.takeCallId(key, user)
+        assertEquals("call_next_1", id)
+        hosts.directReply = { credentialFor("web-GATEWAY") }
+        webReply = { held.toList().forEach { it() }; credentialFor("web-ROUTE") }
+        val s = prepared(id)
+        assertEquals("the web route at once, as ever", 1, webMints.size)
+        assertEquals("v1.grant1.sig", hosts.directMints.single().getString("grant"))
+        assertEquals(s.sessionId, hosts.directMints.single().getString("session_id"))
+        assertEquals("web-GATEWAY", registeredAs())
+        assertEquals(1, steps.count { it.startsWith("mint: ") })
+
+        // The web route first: the gateway is asked for nothing.
+        sipSockets.clear(); steps.clear()
+        val later = probeHeld()
+        webReply = { credentialFor("web-ROUTE") }
+        val mints = hosts.directMints.size
+        prepared(direct.takeCallId(key, user))
+        later.toList().forEach { it() }
+        assertEquals(mints, hosts.directMints.size)
+        assertEquals("web-ROUTE", registeredAs())
+    }
+
+    @Test fun aGatewayThatRestsIsNotAskedBesideTheWebRoute() {
+        val held = probeHeld()
+        val id = direct.takeCallId(key, user)
+        hosts.probeReply = { HttpReply(200, "{\"direct\":false}") }
+        held.toList().forEach { it() }                                     // it says no: the direct mint rests
+        held.clear()
+        assertTrue(direct.resting)
+        prepared(id)
+        held.toList().forEach { it() }
+        assertEquals(1, webMints.size)
+        assertTrue(hosts.directMints.isEmpty())
+    }
+
+    @Test fun aRingAnsweredBeforeItsGrantLandsTakesTheFirstCredentialToo() {
+        val held = mutableListOf<() -> Unit>()
+        direct = fresh(background = { held += it })
+        direct.warmCall(web, key, user, "sc_ring_11")
+        hosts.directReply = { credentialFor("web-GATEWAY") }
+        webReply = { held.removeAt(0)(); credentialFor("web-ROUTE") }
+        prepared("sc_ring_11")
+        assertEquals(1, webMints.size)
+        assertEquals("web-GATEWAY", registeredAs())
     }
 
     // ── when the gateway does not mint ──────────────────────────────────────

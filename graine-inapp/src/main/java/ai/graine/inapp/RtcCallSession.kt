@@ -20,8 +20,13 @@ internal class RtcCallRequest(
      */
     val rang: Boolean = false,
 ) {
-    /** The mint's body without its session id: a prepared call is used only if this is unchanged. */
-    val mintKey: String get() = RtcMint.body(publishableKey, "", variables, identity, callId).toString()
+    /**
+     * The mint's body without its session id: a prepared call is used only if
+     * this is unchanged — and without whose settings said which trait names the
+     * user: a ring prepared on the kept ones and answered once this launch's
+     * are here is the same user's.
+     */
+    val mintKey: String get() = RtcMint.body(publishableKey, "", variables, identity?.copy(keptField = null), callId).toString()
 
     companion object {
         fun of(config: CallSessionConfig) = RtcCallRequest(
@@ -213,7 +218,9 @@ internal class RtcCallSession(private val request: RtcCallRequest, private val e
 
     // The mint.
     private var creds: RtcCredentials? = null
-    private var minting = false
+    @Volatile private var minting = false
+    /** Which of the call's mints is awaited: two roads may answer one ([mint]), and the first to answer is its answer. */
+    @Volatile private var mintTurn = 0
     private var mintFailure: String? = null
     /** The mint was refused by a gate: the call cannot happen on either transport. */
     private var refusal: String? = null
@@ -375,6 +382,7 @@ internal class RtcCallSession(private val request: RtcCallRequest, private val e
 
     private fun mint() {
         minting = true
+        val turn = ++mintTurn
         mintFailure = null
         val url = request.baseUrl.trimEnd('/') + RtcMint.PATH
         val body = RtcMint.body(request.publishableKey, sessionId, request.variables, request.identity, request.callId)
@@ -398,19 +406,24 @@ internal class RtcCallSession(private val request: RtcCallRequest, private val e
              * asked for exactly this call in hand, the credential — or a gate's
              * refusal — comes from the telephony gateway beside the SBC, in a
              * fraction of the web route's time. Anything else is null, and the
-             * web route mints below exactly as it always has.
+             * web route mints below exactly as it always has. A call tapped in
+             * the first seconds after the app opened finds its grant still on its
+             * way: both roads at once, and the first credential is the call's.
              */
-            val direct = env.direct?.let { d -> runCatching { d.mint(request, sessionId) { dialWanted } }.getOrNull() }
+            val awaited = { !released && minting && turn == mintTurn }
+            val late = RtcDirectMint.LateMint(awaited) { reply -> scheduler.post { minted(turn, reply, null, now() - started, DIRECT) } }
+            val direct = env.direct?.let { d -> runCatching { d.mint(request, sessionId, late) { dialWanted } }.getOrNull() }
             if (direct != null) {
-                scheduler.post { minted(direct, null, now() - started, DIRECT) }
+                scheduler.post { minted(turn, direct, null, now() - started, DIRECT) }
                 return@io
             }
+            val again = scheduler.schedule(RtcMint.ASK_AGAIN_MS) { askOnceMore(turn, url, started) }
             var reply: HttpReply? = null
             var error: String? = null
             // A request the network lost is sent again (after 1 s, then 2 s); an answer, whatever its status, is final —
             // but for a refusal a fresh server token can lift, which is sent once more with one (ClientTokenWire).
             for (attempt in 0..RtcMint.RETRY_DELAYS_MS.size) {
-                if (released) return@io
+                if (!awaited()) return@io
                 try {
                     // Through the one door: the app's declaration and proofs, the user's token and pass — and inside it the
                     // agent's server token (EmbedRequest.kt, ClientTokenWire).
@@ -422,14 +435,38 @@ internal class RtcCallSession(private val request: RtcCallRequest, private val e
                     if (attempt < RtcMint.RETRY_DELAYS_MS.size) try { Thread.sleep(RtcMint.RETRY_DELAYS_MS[attempt]) } catch (_: InterruptedException) { break }
                 }
             }
+            again()
             // The grant that may ride in with the answer is this call's own: a redial's mint — a ring's at its answer — takes it to the gateway.
             env.direct?.let { d -> runCatching { d.webMinted(request, reply) } }
-            scheduler.post { minted(reply, error, now() - started) }
+            scheduler.post { minted(turn, reply, error, now() - started) }
         }
     }
 
-    /** The mint's answer — the web route's, or the gateway's ([via] [DIRECT]), read alike. */
-    private fun minted(reply: HttpReply?, error: String?, ms: Long, via: String? = null) {
+    /**
+     * NO ANSWER FROM THE WEB ROUTE YET, [RtcMint.ASK_AGAIN_MS] after it was
+     * asked: asked once more, on a connection of its own, and the first
+     * credential is the call's. A request the network lost is not heard of for
+     * eight seconds, and all that while the caller hears nothing. Only a
+     * credential counts from this one: a refusal or a failure stays the first
+     * request's to bring, and it is still on its way.
+     */
+    private fun askOnceMore(turn: Int, url: String, started: Long) {
+        if (released || !minting || turn != mintTurn) return
+        step("mint", "no answer from the web route after ${now() - started} ms: asked once more")
+        env.io {
+            val body = RtcMint.body(request.publishableKey, sessionId, request.variables, request.identity, request.callId)
+            val reply = runCatching {
+                EmbedRequest.send(url, body, tokens = env.tokens, newConnection = true, forARing = request.rang) { json -> env.http.post(url, json) }
+            }.getOrNull()
+            if (reply?.code != 200) return@io
+            env.direct?.let { d -> runCatching { d.webMinted(request, reply) } }
+            scheduler.post { minted(turn, reply, null, now() - started) }
+        }
+    }
+
+    /** The answer to the mint of [turn] — the web route's, or the gateway's ([via] [DIRECT]), read alike. One mint, one answer: the other road's, later, is nobody's. */
+    private fun minted(turn: Int, reply: HttpReply?, error: String?, ms: Long, via: String? = null) {
+        if (turn != mintTurn || !minting) return
         minting = false
         if (phase == Phase.DONE) return
         // A dial that waited for this answer has its twelve seconds from now.

@@ -459,6 +459,12 @@ internal object RtcMint {
     const val MIN_REMAINING_MS = 20_000L
     /** Retries for a mint the network lost (not for an answer): after 1 s, then 2 s — the bar's fetchWithRetry. */
     val RETRY_DELAYS_MS = listOf(1_000L, 2_000L)
+    /**
+     * With no answer from the web route in this long, a call's mint is asked
+     * once more, on a connection of its own (RtcCallSession.askOnceMore): a
+     * request the network lost is not heard of for eight seconds.
+     */
+    const val ASK_AGAIN_MS = 1_500L
 
     /**
      * The variables as the mint carries them: exactly the ticket's merged set

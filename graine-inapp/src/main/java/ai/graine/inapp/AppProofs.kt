@@ -299,7 +299,17 @@ internal class AppProofs(
         ensure(key)
     }
 
-    /** What [key]'s agent asks of its users, as its session said; null before the session. */
+    /**
+     * What [key]'s agent asked as its settings were kept by an earlier launch:
+     * it stands in until this launch's session says ([onSession]), for a
+     * conversation that cannot wait for it (GraineInApp.standIn). Never over
+     * what this launch's said.
+     */
+    fun standIn(key: String, security: SecuritySettings) {
+        synchronized(lock) { state(key).let { if (it.security == null) it.security = security } }
+    }
+
+    /** What [key]'s agent asks of its users, as its session said, or the settings standing in for it ([standIn]); null before either. */
     fun security(key: String): SecuritySettings? = synchronized(lock) { states[key]?.security }
 
     /** The app is in front again: a pass due for renewal is renewed, and a proof that was waiting for this tries again. */

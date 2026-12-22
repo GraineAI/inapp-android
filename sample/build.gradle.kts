@@ -21,7 +21,7 @@ android {
         minSdk = 24
         targetSdk = 36
         versionCode = 1
-        versionName = "0.15.11"
+        versionName = "0.15.12"
         buildConfigField("String", "GRAINE_PUBLISHABLE_KEY", "\"$publishableKey\"")
     }
     compileOptions {

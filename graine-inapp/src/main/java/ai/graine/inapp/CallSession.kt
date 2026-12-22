@@ -1,8 +1,6 @@
 package ai.graine.inapp
 
 import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.ThreadFactory
 import java.util.concurrent.TimeUnit
@@ -61,30 +59,22 @@ internal class ExecutorScheduler(name: String) : CallScheduler {
 /** An HTTP POST of JSON — HttpURLConnection on a phone, a fake in the tests. Throws on a network error. */
 internal fun interface HttpPost {
     fun post(url: String, json: String): HttpReply
+    /** The same for a call the customer has tapped: on the connection the platform kept, whatever its age ([Line.KEPT]). */
+    fun postAtTap(url: String, json: String): HttpReply = post(url, json)
+    /** The same on a connection of its own: the one before it may be dead ([Line.NEW]). */
+    fun postAfresh(url: String, json: String): HttpReply = post(url, json)
 }
 
 /** [retryAfterSeconds]: the `Retry-After` header in seconds, when the server sent one. */
 internal data class HttpReply(val code: Int, val body: String, val retryAfterSeconds: Long? = null)
 
-/** The platform's HTTP, as the session fetch does it: no Origin header, short timeouts. */
+/** The platform's HTTP, as the session fetch does it: no Origin header, short timeouts, and never a connection that has rested ([Connections]). */
 internal object PlatformHttp : HttpPost {
-    override fun post(url: String, json: String): HttpReply {
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            connectTimeout = 8_000
-            readTimeout = 8_000
-            doOutput = true
-            setRequestProperty("Content-Type", "application/json")
-        }
-        try {
-            conn.outputStream.use { it.write(json.toByteArray(Charsets.UTF_8)) }
-            val code = conn.responseCode
-            val body = (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
-            return HttpReply(code, body, conn.getHeaderField("Retry-After")?.trim()?.toLongOrNull())
-        } finally {
-            conn.disconnect()
-        }
-    }
+    override fun post(url: String, json: String): HttpReply = send(url, json, Line.RECENT)
+    override fun postAtTap(url: String, json: String): HttpReply = send(url, json, Line.KEPT)
+    override fun postAfresh(url: String, json: String): HttpReply = send(url, json, Line.NEW)
+
+    private fun send(url: String, json: String, line: Line) = Connections.shared.send("POST", url, json, 8_000, 8_000, line)
 }
 
 /** The SDK's log, for a call and a chat — logcat on a phone, under "Graine" ([GraineInApp.logToLogcat]). */
@@ -360,8 +350,9 @@ internal class VoiceCallSession(
         config.identity?.into(body)
         config.callId?.let { body.put("callId", it) }
         val url = "${config.baseUrl.trimEnd('/')}/api/embed/ticket"
+        val twice = AskTwice(deps.http) { CallLog.debug("no answer to the ticket request yet: asked once more, on a new connection") }
         // A call the app places waits there for a token the user was identified without; a ring being answered never does.
-        val reply = EmbedRequest.send(url, body, tokens = deps.tokens, newConnection = true, forARing = config.rang) { json -> deps.http.post(url, json) }
+        val reply = EmbedRequest.send(url, body, tokens = deps.tokens, newConnection = true, forARing = config.rang) { json -> twice.post(url, json, tapped = true) }
         if (reply.code !in 200..299) {
             refused = EmbedRequest.appRefusal(reply) ?: ClientTokenRules.refusal(reply.code, reply.body)
             CallLog.debug(refused?.let { "the ticket was refused (${it.code.wire})" } ?: "no ticket (HTTP ${reply.code}); using the direct socket")

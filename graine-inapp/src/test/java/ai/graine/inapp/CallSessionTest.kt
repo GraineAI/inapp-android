@@ -28,13 +28,16 @@ internal class ManualScheduler : CallScheduler {
 
     fun drain() { while (posted.isNotEmpty()) posted.removeFirst()() }
 
+    /** The phone has the app asleep: the clock goes on, and nothing runs until the next [advance]. */
+    fun sleep(ms: Long) { drain(); t += ms }
+
     fun advance(ms: Long) {
         val until = t + ms
         drain()
         while (true) {
             val next = timers.filter { !it.cancelled && it.due <= until }.minWithOrNull(compareBy({ it.due }, { it.seq })) ?: break
             timers.remove(next)
-            t = next.due
+            t = maxOf(t, next.due)
             next.task()
             drain()
         }
@@ -107,6 +110,7 @@ class CallSessionTest {
     private var openedProtocols: List<String>? = null
     private val requests = mutableListOf<Pair<String, String>>()
     private var ticketReply: () -> HttpReply = { HttpReply(200, """{"ticket":"tkt_1","wsUrl":"wss://ws.graine.ai/v1/s"}""") }
+    private var http: HttpPost = HttpPost { url, json -> requests += url to json; ticketReply() }
     private var runner: (String, JSONObject, (ActionResult) -> Unit) -> Unit = { _, _, answer -> answer(ActionResult.ok()) }
     private var screen: JSONObject? = JSONObject().put("context", JSONObject().put("screen", "kyc")).put("seq", 1)
 
@@ -114,7 +118,7 @@ class CallSessionTest {
         val deps = CallSessionDeps(
             scheduler = sched,
             audio = audio,
-            http = HttpPost { url, json -> requests += url to json; ticketReply() },
+            http = http,
             openSocket = { url, protocols, l -> openedUrl = url; openedProtocols = protocols; listener = l; socket },
             runAction = { name, args, answer -> runner(name, args, answer) },
             contextFrame = { screen },
@@ -185,6 +189,21 @@ class CallSessionTest {
         openedUrl = null
         session().start(); sched.drain()
         assertTrue("a ticket without a URL is no ticket", openedUrl!!.startsWith("wss://ws.graine.ai/chat/v1/web_1?webcall=1"))
+    }
+
+    @Test fun aTicketNobodyAnswersIsAskedForOnceMoreOnAConnectionOfItsOwn() {
+        val asked = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val never = java.util.concurrent.CountDownLatch(1)
+        http = object : HttpPost {
+            override fun post(url: String, json: String): HttpReply = throw AssertionError("a tapped call takes the connection there is")
+            override fun postAtTap(url: String, json: String): HttpReply { asked += json; never.await(); throw java.net.SocketTimeoutException() }
+            override fun postAfresh(url: String, json: String): HttpReply { asked += json; return ticketReply() }
+        }
+        session().start(); sched.drain()
+        assertEquals("the same request, twice", 2, asked.size)
+        assertEquals(asked[0], asked[1])
+        assertEquals(listOf(CallFrames.SUBPROTOCOL, "tkt_1"), openedProtocols)
+        never.countDown()
     }
 
     @Test fun onOpenTheInitThenTheScreenThenAPingEvery25Seconds() {

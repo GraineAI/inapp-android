@@ -657,7 +657,12 @@ stay, the header's status line reads "Disconnected", and the next thing the
 customer does — opening the chat, sending a message — connects again (continued
 when Graine can continue it, else **A new conversation under earlier lines**). Any
 other unexpected close is a dropped connection and reconnects as before, behind
-the reconnect banner.
+the reconnect banner. So is a connection on which nothing at all has arrived for
+50 seconds, a ping's answer included (iOS and Android 0.15.12): the network let go
+of it and told nobody. A ping has had 25 seconds to be answered by then, whatever
+the clock says: an app the phone had asleep sent none, and that quiet says nothing.
+What the customer sent since the last frame shows as waiting again, and goes on the
+next connection.
 
 **Who a chat belongs to** (0.14.0) — one rule for every SDK's chat and the
 website's. A chat connection belongs to whoever was identified when its ticket

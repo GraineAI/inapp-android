@@ -1,8 +1,6 @@
 package ai.graine.inapp
 
 import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -90,6 +88,8 @@ internal class RtcGrantOffer(
 internal interface RtcDirectHttp {
     fun get(url: String, timeoutMs: Int): HttpReply
     fun post(url: String, json: String, timeoutMs: Int): HttpReply
+    /** The POST of a call the customer has tapped: on the connection the platform kept, whatever its age ([Line.KEPT]). */
+    fun postAtTap(url: String, json: String, timeoutMs: Int): HttpReply = post(url, json, timeoutMs)
 }
 
 /**
@@ -99,32 +99,13 @@ internal interface RtcDirectHttp {
  * connection is the one the first direct mint rides.
  */
 internal object PlatformDirectHttp : RtcDirectHttp {
-    override fun get(url: String, timeoutMs: Int): HttpReply = send("GET", url, null, timeoutMs)
+    override fun get(url: String, timeoutMs: Int): HttpReply = Connections.shared.send("GET", url, null, timeoutMs, timeoutMs)
 
-    override fun post(url: String, json: String, timeoutMs: Int): HttpReply = send("POST", url, json, timeoutMs)
+    override fun post(url: String, json: String, timeoutMs: Int): HttpReply = Connections.shared.send("POST", url, json, timeoutMs, timeoutMs)
 
-    private fun send(method: String, url: String, json: String?, timeoutMs: Int): HttpReply {
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = method
-            connectTimeout = timeoutMs
-            readTimeout = timeoutMs
-            useCaches = false
-            if (json != null) {
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json")
-            }
-        }
-        try {
-            if (json != null) conn.outputStream.use { it.write(json.toByteArray(Charsets.UTF_8)) }
-            val code = conn.responseCode
-            val body = (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
-            return HttpReply(code, body, conn.getHeaderField("Retry-After")?.trim()?.toLongOrNull())
-        } finally {
-            conn.disconnect()
-        }
-    }
+    override fun postAtTap(url: String, json: String, timeoutMs: Int): HttpReply =
+        Connections.shared.send("POST", url, json, timeoutMs, timeoutMs, Line.KEPT)
 }
-
 
 /**
  * THE DIRECT MINT'S STATE — one per process ([shared]), which every agent's
@@ -496,7 +477,7 @@ internal class RtcDirectMint(
         if (request.variables.isNotEmpty()) body.put("variables", JSONObject(request.variables as Map<*, *>))
         val started = clock()
         val reply = try {
-            http.post(h.offer.url, body.toString(), MINT_TIMEOUT_MS)
+            http.postAtTap(h.offer.url, body.toString(), MINT_TIMEOUT_MS)
         } catch (e: Exception) {
             noAnswer("mint: the gateway did not answer (${e.javaClass.simpleName})")
             return null

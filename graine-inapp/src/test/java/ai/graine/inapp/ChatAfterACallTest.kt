@@ -49,7 +49,13 @@ class ChatAfterACallTest {
     private class FakeSocket(val listener: CallSocketListener) : CallSocket {
         val sent = mutableListOf<String>()
         var closed: Int? = null
-        override fun send(text: String): Boolean { if (closed != null) return false; sent += text; return true }
+        override fun send(text: String): Boolean {
+            if (closed != null) return false
+            sent += text
+            // As Graine answers every ping.
+            if (text == CallFrames.PING) listener.onText("""{"type":"pong"}""")
+            return true
+        }
         override fun close(code: Int, reason: String) { if (closed == null) closed = code }
     }
 

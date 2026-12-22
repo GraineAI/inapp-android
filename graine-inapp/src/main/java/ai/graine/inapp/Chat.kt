@@ -295,8 +295,10 @@ internal interface ChatSessionEvents {
     fun onHeldSent() {}
     /** It never opened. */
     fun onFailed(error: String) {}
-    /** It was open and is over, not by this side's hand. `unsent` are the lines that never reached the socket. */
+    /** It was open and is over, not by this side's hand. `unsent` are the lines that never reached the socket, and those of [onUnheard]. */
     fun onClosed(code: Int, error: String?, unsent: List<String>) {}
+    /** Right before [onClosed], when the line had gone quiet: `lines` went out, and nothing at all arrived after them. They are to go again. */
+    fun onUnheard(lines: List<String>) {}
     /** The agent's words, markers removed; nothing between turns. */
     fun onAgentWords(text: String) {}
     /**
@@ -338,12 +340,17 @@ internal class ChatSessionDeps(
     val io: (() -> Unit) -> Unit = { work -> Thread({ work() }, "graine-chat-ticket").apply { isDaemon = true }.start() },
     /** The agent's server tokens: the ticket carries one when they are in play (CLIENT-TOKENS.md); null sends none. */
     val tokens: ClientTokens? = null,
+    /** With no answer in this long, the ticket is asked for once more, on a connection of its own ([AskTwice]). */
+    val ticketAgainMs: Long = AskTwice.AFTER_MS,
+    /** A line for the app's developer: what became of the ticket's request. */
+    val log: (String) -> Unit = {},
 )
 
 /**
  * ONE TEXT CONVERSATION ON ONE SOCKET.
  *
- *   ticket (mode "text") or the direct `?text_chat=1` URL → socket with
+ *   ticket (mode "text"), or the direct `?text_chat=1` URL where there are
+ *   none → socket with
  *   context_token (call_type "text_chat") → init → app_context → the agent's
  *   opening → the lines typed until then → ping every 25 s; the agent's words
  *   in, with their turn markers read and removed; components and actions in;
@@ -368,6 +375,12 @@ internal class TextChatSession(
     private var socket: CallSocket? = null
     private var openTimer: (() -> Unit)? = null
     private var pingTimer: (() -> Unit)? = null
+    private var livenessTimer: (() -> Unit)? = null
+    /** When the last frame arrived, and what the customer said since: nothing tells yet that it reached Graine ([armLiveness]). */
+    private var lastInboundAt = 0L
+    private val unheard = ArrayList<String>()
+    /** When the first ping since that frame went out; null while none waits for its answer. */
+    private var askedAt: Long? = null
     private val outbox = ArrayDeque<String>(initialOutbox)
     /** Inside an agent turn: its first words or its start marker came, its end marker has not. */
     private var inTurn = false
@@ -386,10 +399,13 @@ internal class TextChatSession(
 
     /** The customer's line. Held until the agent's opening is over; lost only if every later session fails too. */
     fun say(text: String) = scheduler.post {
-        if (phase == Phase.OPEN && !holding && outbox.isEmpty() && send(ChatFrames.text(text))) return@post
+        if (phase == Phase.OPEN && !holding && outbox.isEmpty() && sendLine(text)) return@post
         outbox.addLast(text)
         if (outbox.size > OUTBOX_MAX) outbox.removeFirst()
     }
+
+    /** Nothing said so far goes again ([armLiveness]): the conversation it was part of was forgotten. */
+    fun forgetSaid() = scheduler.post { unheard.clear() }
 
     /** A newer screen while the conversation is up. */
     fun sendContext(frame: JSONObject) = scheduler.post { if (phase == Phase.OPEN) send(CallFrames.appContext(frame)) }
@@ -411,7 +427,7 @@ internal class TextChatSession(
     fun submitWidget(widgetId: String, data: Map<String, Any?>, summary: String) = scheduler.post {
         if (phase == Phase.OPEN) send(ChatFrames.widgetResult(widgetId, data))
         if (summary.isNotEmpty()) {
-            if (phase == Phase.OPEN && !holding && outbox.isEmpty() && send(ChatFrames.text(summary))) return@post
+            if (phase == Phase.OPEN && !holding && outbox.isEmpty() && sendLine(summary)) return@post
             outbox.addLast(summary)
         }
     }
@@ -444,34 +460,48 @@ internal class TextChatSession(
      */
     @Volatile private var refused: GraineError? = null
 
-    /** The ticket route answered 429 — busy: this try fails and the reconnect ladder asks again, never the direct socket. */
-    @Volatile private var busy = false
+    /**
+     * No ticket for now — no answer at all, a server in trouble, or a busy one
+     * (429) — and why, in the developer's words. This try fails with it and the
+     * reconnect ladder asks again, never the direct socket: Graine refuses that
+     * one without a ticket's proof, so it was one more wait for a certain no.
+     */
+    @Volatile private var notNow: String? = null
 
     /**
      * A fresh text ticket — each is single-use, and a text one opens a typed
      * conversation, not a call — through the one door (the app's declaration and
      * proofs, the user's token and pass) carrying the server token when tokens
-     * are in play (a new connection: [ClientTokenWire]). Null: the direct URL —
-     * except after a refusal ([refused]), which is final.
+     * are in play (a new connection: [ClientTokenWire]), and asked for once more
+     * when no answer comes ([AskTwice]). Null: the direct URL, of a deployment
+     * that gives no tickets (503, or no such route) — except after a refusal
+     * ([refused]), which is final, and when there is none for now ([notNow]).
      */
-    private fun fetchTicket(): Ticket? = try {
+    private fun fetchTicket(): Ticket? {
         val body = JSONObject().put("publishableKey", config.publishableKey).put("mode", "text")
         CallVariables.forTicket(config.variables)?.let { body.put("metadata", JSONObject(it as Map<*, *>)) }
         config.identity?.into(body)
         val url = "${config.baseUrl.trimEnd('/')}/api/embed/ticket"
-        val reply = EmbedRequest.send(url, body, tokens = deps.tokens, newConnection = true) { json -> deps.http.post(url, json) }
-        if (reply.code !in 200..299) {
-            refused = EmbedRequest.appRefusal(reply) ?: ClientTokenRules.refusal(reply.code, reply.body)
-            busy = reply.code == 429
-            null
-        } else {
-            val o = JSONObject(reply.body)
+        val twice = AskTwice(deps.http, deps.ticketAgainMs) { deps.log("no answer yet: asked once more, on a new connection") }
+        val reply = try {
+            EmbedRequest.send(url, body, tokens = deps.tokens, newConnection = true) { json -> twice.post(url, json) }
+        } catch (e: Exception) {
+            notNow = "Graine did not answer (${e.javaClass.simpleName})."
+            return null
+        }
+        if (reply.code in 200..299) {
+            val o = runCatching { JSONObject(reply.body) }.getOrNull() ?: return null
             val t = o.optString("ticket")
             val u = o.optString("wsUrl")
-            if (t.isNotEmpty() && u.isNotEmpty()) Ticket(t, u) else null
+            return if (t.isNotEmpty() && u.isNotEmpty()) Ticket(t, u) else null
         }
-    } catch (_: Exception) {
-        null
+        refused = EmbedRequest.appRefusal(reply) ?: ClientTokenRules.refusal(reply.code, reply.body)
+        notNow = when {
+            reply.code == 429 -> "Graine is busy right now."
+            reply.code >= 500 && reply.code != 503 -> "Graine could not start the chat (HTTP ${reply.code})."
+            else -> null
+        }
+        return null
     }
 
     private fun connect(ticket: Ticket?) {
@@ -484,11 +514,9 @@ internal class TextChatSession(
             outbox.clear()
             return
         }
-        // BUSY — the ticket route's rate limit, or the workspace's chats at their cap: the direct socket is refused too
-        // where the ticket's proof is required, and under load it is one more connection for nothing. This try fails;
-        // the reconnect ladder waits and asks again.
-        if (ticket == null && busy) {
-            failBeforeOpen("Graine is busy right now — trying again shortly.")
+        // None for now: the ladder waits and asks again. Under load the direct socket is one more connection for nothing.
+        notNow?.let { why ->
+            failBeforeOpen(why)
             return
         }
         val url: String
@@ -525,7 +553,13 @@ internal class TextChatSession(
 
     private inner class Listener : CallSocketListener {
         override fun onOpen(protocol: String?) = scheduler.post { opened() }
-        override fun onText(text: String) = scheduler.post { if (phase == Phase.OPEN) onFrame(text) }
+        override fun onText(text: String) = scheduler.post {
+            if (phase != Phase.OPEN) return@post
+            lastInboundAt = scheduler.now()
+            askedAt = null
+            unheard.clear()
+            onFrame(text)
+        }
         override fun onClosed(code: Int, reason: String) = scheduler.post {
             when (phase) {
                 Phase.CONNECTING -> failBeforeOpen("The chat was refused (close $code${if (reason.isNotEmpty()) ": $reason" else ""}).")
@@ -551,6 +585,8 @@ internal class TextChatSession(
         // The screen set before the chat opened is the whole context for the agent's first line.
         runCatching { deps.contextFrame() }.getOrNull()?.let { send(CallFrames.appContext(it)) }
         schedulePing()
+        lastInboundAt = scheduler.now()
+        armLiveness(CallFrames.LIVENESS_MS)
         // THE AGENT'S OPENING FIRST (contract/DESIGN.md): what the customer types before it is over — while the chat
         // connected, or in the second a signed-in customer's welcome takes — waits for it and then goes, in order; at
         // most OPENING_WAIT_MS. Sent at once, it reached Graine before the welcome was said, and the welcome came back
@@ -572,7 +608,7 @@ internal class TextChatSession(
         holdTimer?.invoke(); holdTimer = null
         if (phase != Phase.OPEN) return
         while (outbox.isNotEmpty() && phase == Phase.OPEN) {
-            if (!send(ChatFrames.text(outbox.first()))) break
+            if (!sendLine(outbox.first())) break
             outbox.removeFirst()
         }
         events.onHeldSent()
@@ -581,8 +617,41 @@ internal class TextChatSession(
     private fun schedulePing() {
         pingTimer = scheduler.schedule(CallFrames.PING_MS) {
             if (phase != Phase.OPEN) return@schedule
+            if (askedAt == null) askedAt = scheduler.now()
             send(CallFrames.PING)
             schedulePing()
+        }
+    }
+
+    /**
+     * NOTHING HAS ARRIVED FOR TWO PING PERIODS: the line is gone, as on a call
+     * (CallSession.armLiveness) — Graine answers every ping. TCP would go on
+     * believing for many minutes, the customer's message shown as sent and
+     * never answered. So it is a drop, which the chat comes back from, and what
+     * the customer said since the last frame goes again on the next connection.
+     *
+     * Only what was asked can go unanswered: while the phone had the app asleep
+     * (`endOnBackground = false`) no ping went out, and that quiet says nothing.
+     * So a ping has had its own period to be answered, whatever the clock says.
+     */
+    private fun armLiveness(delayMs: Long) {
+        livenessTimer = scheduler.schedule(delayMs) {
+            livenessTimer = null
+            if (phase != Phase.OPEN) return@schedule
+            val now = scheduler.now()
+            val left = maxOf(lastInboundAt + CallFrames.LIVENESS_MS, (askedAt ?: now) + CallFrames.PING_MS) - now
+            if (left > 0) {
+                armLiveness(left)
+                return@schedule
+            }
+            val s = socket
+            if (unheard.isNotEmpty()) {
+                events.onUnheard(unheard.toList())
+                outbox.addAll(0, unheard)
+            }
+            closedRemotely(1006, "nothing arrived for ${CallFrames.LIVENESS_MS / 1000} seconds")
+            // Closed for good: the socket forces it if the dead line cannot carry the close.
+            s?.close(1000, "")
         }
     }
 
@@ -607,10 +676,14 @@ internal class TextChatSession(
     private fun stopTimers() {
         openTimer?.invoke(); openTimer = null
         pingTimer?.invoke(); pingTimer = null
+        livenessTimer?.invoke(); livenessTimer = null
         holdTimer?.invoke(); holdTimer = null
     }
 
     private fun send(text: String): Boolean = socket?.send(text) ?: false
+
+    /** The customer's line onto the socket, remembered until something arrives after it. */
+    private fun sendLine(text: String): Boolean = send(ChatFrames.text(text)).also { if (it) unheard.add(text) }
 
     // ── the agent → the customer ────────────────────────────────────────────
 
@@ -882,6 +955,22 @@ internal class ChatTranscript(private val cap: Int = MAX_LINES) {
         firstTurnDue = false; marked.clear(); markNext = false
         session = null; stamping = false; unstamped.clear()
         return list.map { it.text }
+    }
+
+    /**
+     * These lines went out on a connection that was gone (TextChatSession.armLiveness): they wait again. They are among
+     * the customer's lines after the agent's last turn — one that is not drawn there (a component's answer) changes nothing.
+     */
+    fun waitAgain(lines: List<String>) {
+        var left = lines.size - 1
+        for (i in list.indices.reversed()) {
+            if (left < 0 || list[i].role != Role.CUSTOMER) return
+            if (list[i].delivery != GraineChatTurn.Delivery.SENT) continue
+            val said = lines.subList(0, left + 1).lastIndexOf(list[i].text)
+            if (said < 0) continue
+            list[i] = list[i].copy(delivery = GraineChatTurn.Delivery.SENDING)
+            left = said - 1
+        }
     }
 
     /** The customer's lines still waiting to go out, in order: what the next connection sends. */

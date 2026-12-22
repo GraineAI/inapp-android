@@ -415,15 +415,19 @@ class AppIdentityAgentTest {
     }
 
     @Test fun everyRequestToGraineGoesThroughTheOneDoor() {
-        val post = Regex("""\b(?:http|env\.http|deps\.http)\.post\(""")
+        val post = Regex("""\b(?:http|twice)\.post\w*\(|\bConnections\.shared\b""")
         val outside = mutableListOf<String>()
         for (f in mainSources()) {
+            // How a request is sent, not which: asked for by what is read below.
+            if (f.name == "Connections.kt") continue
             f.readLines().forEachIndexed { i, line ->
                 if (!post.containsMatchIn(line)) return@forEachIndexed
                 val throughTheDoor = line.contains("EmbedRequest.send(") || line.contains("door.send(")
                 // The one request that is not Graine's web routes: the grant taken to the telephony gateway (RtcDirect.kt).
-                val gateway = line.contains("http.post(h.offer.url")
-                if (!throughTheDoor && !gateway) outside += "${f.name}:${i + 1}: ${line.trim()}"
+                val gateway = line.contains("http.postAtTap(h.offer.url")
+                // The platform's own way out, behind those: PlatformHttp, PlatformDirectHttp and the session's.
+                val platform = line.contains("Connections.shared.send(") && f.name in listOf("CallSession.kt", "RtcDirect.kt", "GraineInApp.kt")
+                if (!throughTheDoor && !gateway && !platform) outside += "${f.name}:${i + 1}: ${line.trim()}"
             }
         }
         assertTrue("requests that skip EmbedRequest.send: $outside", outside.isEmpty())

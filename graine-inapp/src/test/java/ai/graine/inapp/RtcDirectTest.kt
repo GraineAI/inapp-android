@@ -105,6 +105,8 @@ class RtcDirectTest {
     private val peers = mutableListOf<FakePeer>()
     private val links = HashMap<FakeSipSocket, SbcLink>()
     private val webMints = mutableListOf<JSONObject>()
+    /** Which connection each web mint asked for ([Line]). */
+    private val webLines = mutableListOf<String>()
     private var webReply: () -> HttpReply = { HttpReply(200, credential().toString()) }
     private val log = mutableListOf<String>()
     private val steps = mutableListOf<String>()
@@ -112,10 +114,16 @@ class RtcDirectTest {
     private fun env(io: (() -> Unit) -> Unit = { it() }) = RtcEnv(
         scheduler = sched,
         createPeer = { _, l -> FakePeer().also { it.listener = l; peers += it } },
-        http = HttpPost { url, json ->
-            assertEquals("$web/api/embed/rtc-session", url)
-            webMints += JSONObject(json)
-            webReply()
+        http = object : HttpPost {
+            override fun post(url: String, json: String) = mint("recent", url, json)
+            override fun postAtTap(url: String, json: String) = mint("kept", url, json)
+            override fun postAfresh(url: String, json: String) = mint("new", url, json)
+            private fun mint(line: String, url: String, json: String): HttpReply {
+                assertEquals("$web/api/embed/rtc-session", url)
+                webMints += JSONObject(json)
+                webLines += line
+                return webReply()
+            }
         },
         io = io,
         openSip = { url, protocols, l ->
@@ -374,6 +382,7 @@ class RtcDirectTest {
         stuck(1_500, second = { credentialFor("web-SECOND") })
         val s = prepared("sc_1")
         assertEquals("asked once more", 2, webMints.size)
+        assertEquals("the first on the connection there is, the second on one of its own", listOf("kept", "new"), webLines)
         assertEquals("the same call, the same session", webMints[0].toString(), webMints[1].toString())
         assertEquals(s.sessionId, webMints[1].getString("session_id"))
         assertEquals("web-SECOND", registeredAs())

@@ -30,9 +30,11 @@ class ChatTest {
         val log = mutableListOf<String>()
         val widgets = mutableListOf<JSONObject>()
         var unsent: List<String> = emptyList()
+        var unheard: List<String> = emptyList()
         override fun onOpen() { log += "open" }
         override fun onFailed(error: String) { log += "failed" }
         override fun onClosed(code: Int, error: String?, unsent: List<String>) { log += "closed:$code"; this.unsent = unsent }
+        override fun onUnheard(lines: List<String>) { unheard = lines }
         override fun onAgentWords(text: String) { log += "words:$text" }
         override fun onAgentTurnStart(opening: Boolean) { log += if (opening) "opening" else "start" }
         override fun onAgentTurnEnd() { log += "end" }
@@ -50,14 +52,22 @@ class ChatTest {
     private var runner: (String, JSONObject, (ActionResult) -> Unit) -> Unit = { _, _, answer -> answer(ActionResult.ok("Done.")) }
     private var screen: JSONObject? = JSONObject().put("context", JSONObject().put("screen", "orders")).put("seq", 4)
 
-    private fun session(outbox: List<String> = emptyList(), identity: IdentityEnvelope? = null): TextChatSession {
+    private fun session(
+        outbox: List<String> = emptyList(),
+        identity: IdentityEnvelope? = null,
+        http: HttpPost = HttpPost { url, json -> requests += url to JSONObject(json); ticketReply() },
+        ticketAgainMs: Long = AskTwice.AFTER_MS,
+        log: (String) -> Unit = {},
+    ): TextChatSession {
         val deps = ChatSessionDeps(
             scheduler = sched,
-            http = HttpPost { url, json -> requests += url to JSONObject(json); ticketReply() },
+            http = http,
             openSocket = { url, protocols, l -> openedUrl = url; openedProtocols = protocols; listener = l; socket },
             runAction = { name, args, answer -> runner(name, args, answer) },
             contextFrame = { screen },
             io = { it() },
+            ticketAgainMs = ticketAgainMs,
+            log = log,
         )
         val config = ChatSessionConfig(
             baseUrl = "https://www.graine.ai",
@@ -119,11 +129,48 @@ class ChatTest {
         assertEquals("gold", t.getJSONObject("recipient_data").getString("plan"))
         assertFalse("the identity never becomes a variable", t.toString().contains("P-1234"))
         assertEquals(emptyList<String>(), openedProtocols)
-        ticketReply = { throw java.io.IOException("offline") }
+        // An older deployment has no such route.
         val other = ChatTest()
-        other.ticketReply = { throw java.io.IOException("offline") }
+        other.ticketReply = { HttpReply(404, "<html>Not found</html>") }
         other.open()
         assertTrue(other.openedUrl!!.contains("?text_chat=1"))
+    }
+
+    @Test fun noAnswerOrAServerInTroubleFailsTheTryAndNeverOpensTheDirectSocket() {
+        // 22 December 2026: a ticket request nobody answered was followed by the direct socket, which Graine refuses
+        // without a ticket's proof — a wait for a certain no before the next try.
+        val offline: () -> HttpReply = { throw java.io.IOException("offline") }
+        for (reply in listOf(offline, { HttpReply(500, "") }, { HttpReply(502, "<html>Bad gateway</html>") }, { HttpReply(504, "") })) {
+            val t = ChatTest()
+            t.ticketReply = reply
+            val s = t.session(outbox = listOf("hello"))
+            s.start(); t.sched.drain()
+            assertNull("no direct socket", t.openedUrl)
+            assertEquals(listOf("failed"), t.events.log)
+            assertEquals("asked once: it failed, it was not lost", 1, t.requests.size)
+        }
+    }
+
+    @Test fun aTicketRequestNobodyAnswersIsAskedAgainOnAConnectionOfItsOwn() {
+        // The connection the first request went on was dead: nothing comes back until its time is out, eight seconds on.
+        val asked = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val never = java.util.concurrent.CountDownLatch(1)
+        val http = object : HttpPost {
+            override fun post(url: String, json: String): HttpReply { asked += "kept"; never.await(); throw java.net.SocketTimeoutException() }
+            override fun postAfresh(url: String, json: String): HttpReply { asked += "new"; return ticketReply() }
+        }
+        val lines = mutableListOf<String>()
+        val s = session(http = http, ticketAgainMs = 50, log = { lines += it })
+        s.start(); sched.drain()
+        assertEquals(listOf("kept", "new"), asked.toList())
+        assertEquals("the second's ticket opens the chat", listOf(CallFrames.SUBPROTOCOL, "tkt_text"), openedProtocols)
+        listener!!.onOpen("graine.embed.v1"); sched.drain()
+        assertEquals(listOf("open"), events.log)
+        assertEquals("said for the app's developer", listOf("no answer yet: asked once more, on a new connection"), lines)
+        // The first's end, whenever it comes, is nobody's.
+        never.countDown(); sched.drain()
+        assertEquals(listOf("open"), events.log)
+        assertNull(socket.closed)
     }
 
     @Test fun aBusyTicketRouteFailsTheTryAndNeverOpensTheDirectSocket() {
@@ -164,6 +211,7 @@ class ChatTest {
         assertEquals(before, socket.sent.size)
         sched.advance(1)
         assertEquals("ping", socket.types().last())
+        frame(JSONObject().put("type", "pong"))
         sched.advance(25_000)
         assertEquals(2, socket.types().count { it == "ping" })
     }
@@ -285,6 +333,99 @@ class ChatTest {
         listener!!.onClosed(1000, ""); sched.drain()
         assertEquals("closed:1000", events.log.last())
         assertEquals(listOf("never written"), events.unsent)
+    }
+
+    // ── a line that says nothing (as on a call: CallEngineFixesTest) ──
+
+    @Test fun nothingArrivingForTwoPingPeriodsIsADropAndWhatWasSaidSinceGoesAgain() {
+        val s = open()
+        s.say("Where is my order?"); sched.drain()
+        text("It is due Monday.<end_of_stream>") // so that line arrived
+        sched.advance(10_000)
+        s.say("And the refund?"); sched.drain()
+        s.submitWidget("w1", mapOf("ok" to true), "Yes, please"); sched.drain()
+        sched.advance(39_999)
+        assertNull("49.999 s of quiet", socket.closed)
+        sched.advance(1)
+        assertEquals("closed:1006", events.log.last())
+        assertEquals(listOf("And the refund?", "Yes, please"), events.unsent)
+        assertEquals("they are shown as sent, and are not", events.unsent, events.unheard)
+        assertEquals("closed for good", 1000, socket.closed)
+        sched.advance(120_000)
+        assertEquals("decided once", 1, events.log.count { it.startsWith("closed") })
+    }
+
+    @Test fun aPongKeepsTheChatAndSaysThatTheLineArrived() {
+        val s = open()
+        s.say("hello"); sched.drain()
+        sched.advance(25_000)
+        frame(JSONObject().put("type", "pong")) // t = 25 s
+        sched.advance(49_999)
+        assertNull(socket.closed)
+        sched.advance(1)
+        assertEquals("closed:1006", events.log.last())
+        assertEquals("Graine had it: it does not go twice", emptyList<String>(), events.unsent)
+        assertEquals(emptyList<String>(), events.unheard)
+    }
+
+    @Test fun theQuietOfAPhoneThatHadTheAppAsleepIsNotADropUntilAPingGoesUnanswered() {
+        val s = open()
+        s.say("hello"); sched.drain()
+        sched.sleep(100_000) // no ping went out, so nothing answered
+        sched.advance(200) // the app is back: the late timers run, and the ping goes
+        assertEquals(1, socket.sent.count { it == CallFrames.PING })
+        frame(JSONObject().put("type", "pong"))
+        sched.advance(25_000)
+        assertNull("the line was good all along", socket.closed)
+        // Asleep up to just before the check itself, on a line that is gone: the ping it sent first has its own period.
+        val other = ChatTest()
+        val o = other.open()
+        o.say("are you there?"); other.sched.drain()
+        other.sched.sleep(49_900)
+        other.sched.advance(24_999)
+        assertNull("asked 24.999 s ago", other.socket.closed)
+        other.sched.advance(1)
+        assertEquals("closed:1006", other.events.log.last())
+        assertEquals(listOf("are you there?"), other.events.unsent)
+    }
+
+    @Test fun aQuietLineHandsBackWhatWaitedForTheOpeningAfterWhatWentOut() {
+        val s = open()
+        s.say("first"); sched.drain()
+        socket.closed = 0 // nothing more can be written on it
+        s.say("second"); sched.drain()
+        sched.advance(CallFrames.LIVENESS_MS)
+        assertEquals(listOf("first", "second"), events.unsent)
+        assertEquals(listOf("first"), events.unheard)
+    }
+
+    @Test fun aChatThatIsOverNeverTripsTheCheckAndWhatWasForgottenNeverGoesAgain() {
+        open().close(); sched.drain()
+        sched.advance(200_000)
+        assertEquals(listOf("open"), events.log)
+        val other = ChatTest()
+        val s = other.open()
+        s.say("forget this"); other.sched.drain()
+        s.forgetSaid(); other.sched.drain()
+        other.sched.advance(CallFrames.LIVENESS_MS)
+        assertEquals("closed:1006", other.events.log.last())
+        assertEquals(emptyList<String>(), other.events.unsent)
+    }
+
+    @Test fun linesThatGoAgainAreTheLastOnesSaidAndNoOther() {
+        val t = ChatTranscript()
+        t.customer("yes", 0)
+        t.agentWords("Shall I?", 0); t.agentTurnEnd()
+        t.customer("yes", 0)
+        t.customer("now", 0)
+        t.customer("yes", 0)
+        t.waitAgain(listOf("now", "a component's answer, never drawn", "yes"))
+        val sending = GraineChatTurn.Delivery.SENDING
+        val sent = GraineChatTurn.Delivery.SENT
+        assertEquals(listOf(sent, sent, sending, sending), t.lines.filter { it.role == Role.CUSTOMER }.map { it.delivery })
+        assertEquals(listOf("now", "yes"), t.waiting())
+        t.waitAgain(listOf("Shall I?", "yes")) // nothing above the agent's last turn
+        assertEquals(sent, t.lines.first().delivery)
     }
 
     // ── the agent's opening first (contract/DESIGN.md) ──

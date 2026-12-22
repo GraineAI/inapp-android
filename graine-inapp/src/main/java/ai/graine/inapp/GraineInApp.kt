@@ -9,9 +9,6 @@ import android.graphics.Typeface
 import android.os.Bundle
 import android.util.Log
 import org.json.JSONObject
-import java.io.BufferedReader
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
@@ -1903,8 +1900,9 @@ class GraineInApp private constructor(
         val url = "${config.baseUrl.trimEnd('/')}${EmbedRequest.TICKET_PATH}"
         val run: (() -> Unit) -> Unit = env.ticketIo ?: { work -> io.execute(work) }
         run {
+            val twice = AskTwice(env.http)
             val reply = runCatching {
-                EmbedRequest.send(url, body, tokens = clientTokens, newConnection = true) { json -> env.http.post(url, json) }
+                EmbedRequest.send(url, body, tokens = clientTokens, newConnection = true) { json -> twice.post(url, json, tapped = true) }
             }.getOrNull()
             val answer = HostAsk.ticketAnswer(ask, reply)
             main.post { done(answer) }
@@ -2520,24 +2518,7 @@ internal object SessionFetch {
     }
 
     /** The session's POST: no Origin header, the session's own timeouts. Throws on a network error. */
-    private fun postSession(url: String, json: String): HttpReply {
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            connectTimeout = 10_000
-            readTimeout = 15_000
-            doOutput = true
-            setRequestProperty("Content-Type", "application/json")
-        }
-        try {
-            conn.outputStream.use { it.write(json.toByteArray(Charsets.UTF_8)) }
-            val code = conn.responseCode
-            val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
-                ?.bufferedReader()?.use(BufferedReader::readText).orEmpty()
-            return HttpReply(code, body, conn.getHeaderField("Retry-After")?.trim()?.toLongOrNull())
-        } finally {
-            conn.disconnect()
-        }
-    }
+    private fun postSession(url: String, json: String): HttpReply = Connections.shared.send("POST", url, json, 10_000, 15_000)
 
     /** The agent's default variables, as the session served them or the device kept them. */
     fun variables(raw: Any?): Map<String, Any?> {

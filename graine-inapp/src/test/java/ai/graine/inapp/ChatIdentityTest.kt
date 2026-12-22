@@ -44,7 +44,15 @@ class ChatIdentityTest {
     private class FakeSocket(val listener: CallSocketListener) : CallSocket {
         val sent = mutableListOf<String>()
         var closed: Int? = null
-        override fun send(text: String): Boolean { if (closed != null) return false; sent += text; return true }
+        /** The network let go of the connection: nothing arrives on it any more. */
+        var deaf = false
+        override fun send(text: String): Boolean {
+            if (closed != null) return false
+            sent += text
+            // As Graine answers every ping.
+            if (text == CallFrames.PING && !deaf) listener.onText("""{"type":"pong"}""")
+            return true
+        }
         override fun close(code: Int, reason: String) { if (closed == null) closed = code }
     }
 
@@ -156,6 +164,45 @@ class ChatIdentityTest {
         assertEquals("connecting again as nobody", 3, sockets.size)
         assertNull("an anonymous ticket", lastTicketIdentity())
     }
+
+    @Test fun whatWasSaidOnADeadConnectionGoesAgainOnTheNextAndNeverAsAnotherUser() {
+        val g = agent()
+        g.identify(mapOf("user_id" to "u-1")); settle()
+        val first = shownOnline(g)
+        says(first, "Welcome back, Meera.")
+        g.chat.send("Where is my order?"); settle()
+        // The network let go of the connection and told nobody: nothing arrives, not even the answer to a ping.
+        first.deaf = true
+        clock.advance(CallFrames.LIVENESS_MS - 1)
+        assertTrue(g.chat.connected)
+        clock.advance(1)
+        assertTrue("a drop, which it comes back from", g.chat.reconnecting)
+        assertEquals("waiting to go again, not shown as sent", GraineChatTurn.Delivery.SENDING, g.chat.messages.last().delivery)
+        clock.advance(2_000)
+        val second = sockets.last()
+        assertEquals(2, sockets.size)
+        second.listener.onOpen("graine.embed.v1"); settle()
+        says(second, "Welcome back, Meera.")
+        assertEquals(listOf("Where is my order?"), said(second))
+        assertEquals(GraineChatTurn.Delivery.SENT, g.chat.messages.last { it.role == Role.CUSTOMER }.delivery)
+        assertEquals("once on the screen", 1, g.chat.messages.count { it.text == "Where is my order?" })
+
+        // Another user before anyone knew: it was said as the first, and goes nowhere.
+        second.deaf = true
+        g.chat.send("And the refund?"); settle()
+        clock.advance(10_000)
+        g.identify(mapOf("user_id" to "u-2")); settle()
+        val third = sockets.last()
+        assertEquals(3, sockets.size)
+        third.listener.onOpen("graine.embed.v1"); settle()
+        says(third, "Hi there!")
+        clock.advance(2 * CallFrames.LIVENESS_MS)
+        assertTrue("a connection that answers its pings stays", g.chat.connected)
+        assertEquals(3, sockets.size)
+        assertEquals(emptyList<String>(), said(third))
+    }
+
+    private fun said(s: FakeSocket): List<String> = s.sent.map { JSONObject(it) }.filter { it.optString("type") == "text" }.map { it.getString("data") }
 
     @Test fun theSameUserWrittenAnotherWayChangesNothingAndIsNeverSignedOut() {
         // Graine keys a user by the normalised value (identity-vectors.json): these are one user.

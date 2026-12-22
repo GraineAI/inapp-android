@@ -427,7 +427,7 @@ internal class RtcCallSession(private val request: RtcCallRequest, private val e
                 try {
                     // Through the one door: the app's declaration and proofs, the user's token and pass — and inside it the
                     // agent's server token (EmbedRequest.kt, ClientTokenWire).
-                    reply = EmbedRequest.send(url, body, tokens = env.tokens, newConnection = true, forARing = request.rang) { json -> env.http.post(url, json) }
+                    reply = EmbedRequest.send(url, body, tokens = env.tokens, newConnection = true, forARing = request.rang) { json -> if (attempt == 0) env.http.postAtTap(url, json) else env.http.post(url, json) }
                     error = null
                     break
                 } catch (e: Exception) {
@@ -456,7 +456,7 @@ internal class RtcCallSession(private val request: RtcCallRequest, private val e
         env.io {
             val body = RtcMint.body(request.publishableKey, sessionId, request.variables, request.identity, request.callId)
             val reply = runCatching {
-                EmbedRequest.send(url, body, tokens = env.tokens, newConnection = true, forARing = request.rang) { json -> env.http.post(url, json) }
+                EmbedRequest.send(url, body, tokens = env.tokens, newConnection = true, forARing = request.rang) { json -> env.http.postAfresh(url, json) }
             }.getOrNull()
             if (reply?.code != 200) return@io
             env.direct?.let { d -> runCatching { d.webMinted(request, reply) } }

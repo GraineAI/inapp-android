@@ -641,6 +641,7 @@ class GraineChat internal constructor(
     internal fun memoryForgotten(): Unit = onMain {
         transcript.clear()
         outbox.clear()
+        session?.forgetSaid()
         fresh()
         changed()
     }
@@ -821,6 +822,7 @@ class GraineChat internal constructor(
                 io = graine.env.ticketIo ?: { work -> Thread({ work() }, "graine-chat-ticket").apply { isDaemon = true }.start() },
                 // The ticket carries the agent's server token; checked only here, never on the open socket.
                 tokens = graine.clientTokens,
+                log = ::log,
             ),
             events,
             ArrayList(outbox),
@@ -974,6 +976,8 @@ class GraineChat internal constructor(
             outbox.addAll(0, unsent)
             refused(error)
         }
+
+        override fun onUnheard(lines: List<String>) = mine { transcript.waitAgain(lines) }
 
         override fun onClosed(code: Int, error: String?, unsent: List<String>) = mine {
             outbox.addAll(0, unsent)

@@ -246,6 +246,14 @@ class GraineChat internal constructor(
     private var unwatchContext: (() -> Unit)? = null
     /** The customer is in the chat: a window shows it, or the app opened it. A drop reconnects only then. */
     private var wanted = false
+    /**
+     * ON HOLD: the customer is in the chat, and a native call or the background
+     * keeps it down — hung up for it ([hold]), or asked for while a call had the
+     * line. What is on hold connects when that is over ([comeBack]); nothing
+     * else comes back by itself. At most one chat at a time, whatever the
+     * number of agents: asking for one lets go of the others.
+     */
+    private var held = false
     /** Chat windows on screen now. */
     private var surfaces = 0
     private var retry: Runnable? = null
@@ -282,9 +290,20 @@ class GraineChat internal constructor(
      * else the dashboard's (Window size). A [GraineAgentBarView] on screen
      * moves to the chat, where the agent offers one, and draws it at that
      * size; the size lasts until [close].
+     *
+     * The app says the customer is in the chat, so it stays until the app says
+     * they left ([close]) — or, where a window shows it too, until that window
+     * has gone ([shown]). Opened while a call is on, it connects when the call
+     * is over; a call or the background only holds it down meanwhile.
      */
     @JvmOverloads
     fun open(size: GraineChatSize? = null): Unit = onMain {
+        unseen = false
+        main.removeCallbacks(closeUnseen)
+        openAt(size)
+    }
+
+    private fun openAt(size: GraineChatSize?) {
         openedSize = size
         opens++
         connect()
@@ -484,12 +503,14 @@ class GraineChat internal constructor(
      */
     fun close(): Unit = onMain {
         openedSize = null
+        if (inPlay || held) log("closed by the app, or by its close button")
         hangUp()
     }
 
     /** Ends the conversation as [close] does, keeping the open's size: the bar moving to the call comes back to it. */
     internal fun hangUp(): Unit = onMain {
         wanted = false
+        held = false
         unseen = false
         main.removeCallbacks(closeUnseen)
         cancelRetry()
@@ -603,14 +624,14 @@ class GraineChat internal constructor(
         graine.letGoOfConversation { _, error ->
             if (error != null) {
                 // Nothing was let go of: back to the conversation as it was.
-                if (wasWanted && wanted) { open(); changed() }
+                if (wasWanted && wanted) { openAt(null); changed() }
                 done?.onResult(null, error)
                 return@letGoOfConversation
             }
             transcript.clear()
             outbox.clear()
             fresh()
-            if (wasWanted && wanted) open()
+            if (wasWanted && wanted) openAt(null)
             changed()
             done?.onResult(Unit, null)
         }
@@ -654,21 +675,45 @@ class GraineChat internal constructor(
         session?.reportEvent(name, data)
     }
 
-    /** A voice call is starting: one conversation at a time. The lines stay. */
+    /** Another conversation is starting — a voice call, another agent's chat: one at a time. The lines stay. */
     internal fun yieldToCall() {
-        if (session == null && !opening && retry == null) return
+        if (!inPlay && !held) return
+        log("closed: another agent's chat, or a voice call, started; one conversation runs at a time")
         hangUp()
     }
 
-    /** A native call went live (it holds the chat) or ended (the chat comes back if the customer is in it). */
-    internal fun nativeCall(live: Boolean): Unit = onMain {
-        if (live) {
-            cancelRetry()
-            if (session != null || opening) { shut(); setState(connected = false, connecting = false); changed() }
-        } else if (wanted && surfaces > 0 && session == null && !opening && !disconnected) {
-            openSession()
-            changed()
-        }
+    /** A native call took the line (it holds the chat) or let go of it (what it held comes back). */
+    internal fun nativeCall(live: Boolean): Unit = onMain { if (live) hold("a call started; it connects again when the call is over") else comeBack() }
+
+    /** Connected, on its way, or waiting for its next try. */
+    private val inPlay: Boolean get() = session != null || opening || retry != null
+
+    /** Something takes the conversation — a native call, the app going to the background: hung up, and on hold until it is over. */
+    private fun hold(why: String) {
+        if (!inPlay) return
+        // A conversation the agent has ended is over, though its connection is still up for the rating: not to be started again.
+        held = !ended
+        log(if (held) "on hold: $why" else "closed: the agent had ended the conversation")
+        cancelRetry()
+        shut()
+        // A line typed and not yet out — waiting for the agent's opening — goes on the next connection: this one takes none with it.
+        outbox.clear()
+        outbox.addAll(transcript.waiting())
+        setState(connected = false, connecting = false)
+        changed()
+    }
+
+    /**
+     * What held the chat is over — the call ended, the app is back: it connects
+     * again, whether a window shows it or the app opened it itself. Not one its
+     * last window has left: a window that shows it again connects it, and until
+     * then its close delay runs. Nor in the background, where a conversation
+     * does not go on: it comes back with the app.
+     */
+    private fun comeBack() {
+        if (!held || unseen || (graine.config.endOnBackground && !graine.foreground)) return
+        openSession()
+        changed()
     }
 
     /**
@@ -727,8 +772,16 @@ class GraineChat internal constructor(
 
     private fun openSession() {
         if (session != null || opening) return
-        // One call at a time: a native call holds the line; the chat comes back when it ends.
-        if (graine.nativeCallLive()) return
+        // One call at a time: a native call has the line; the chat connects when it is over ([nativeCall]).
+        if (graine.nativeCallLive()) {
+            // This is the chat the customer is in now: another agent's, on hold for the same call, does not come back over it.
+            graine.otherChatsEnd()
+            if (!held) log("waiting for the call to end; it connects then")
+            held = true
+            return
+        }
+        held = false
+        log(if (remaking) "opening again" else "opening")
         // Into the chat, the call ends — and another agent's chat: two conversations at once is two agents answering.
         graine.chatOpening()
         cancelRetry()
@@ -738,9 +791,11 @@ class GraineChat internal constructor(
         opening = true
         setState(connected = false, connecting = true)
         graine.loadSession { s ->
+            // Hung up or put on hold while the settings loaded: nothing is waiting for them.
+            if (!opening) return@loadSession
             opening = false
             if (!wanted || session != null) { if (!wanted) setState(connected = false, connecting = false); return@loadSession }
-            if (s == null) { dropped(); return@loadSession }
+            if (s == null) { log("the agent's settings could not be loaded"); dropped(); return@loadSession }
             start(s)
         }
     }
@@ -798,6 +853,8 @@ class GraineChat internal constructor(
         // limit): nothing comes back by itself. The customer's next message, or opening the chat, connects again
         // (send, shown), as after any close.
         if (!wanted || !graine.foreground || graine.nativeCallLive() || ended || disconnected) {
+            // Dropped with the app away, or under a call: it is made again when that is over.
+            held = wanted && !ended && !disconnected
             setState(connected = false, connecting = false)
             changed()
             return
@@ -805,6 +862,7 @@ class GraineChat internal constructor(
         val delay = reconnect.next()
         if (delay == null) {
             failed = true
+            log("gave up: every try to connect failed; open() or a message tries again")
             // Every retry spent: what was waiting to go is marked as not sent.
             transcript.deliver(GraineChatTurn.Delivery.SENDING, GraineChatTurn.Delivery.FAILED)
             setState(connected = false, connecting = false)
@@ -812,6 +870,7 @@ class GraineChat internal constructor(
             return
         }
         remaking = true
+        log("trying again in ${delay / 1000.0} s")
         setState(connected = false, connecting = true)
         val r = Runnable { retry = null; if (wanted && session == null) openSession() }
         retry = r
@@ -833,7 +892,8 @@ class GraineChat internal constructor(
         cancelRetry()
         failed = true
         error = e
-        CallLog.debug("chat: refused (${e.code.wire}${e.reason?.let { ", $it" } ?: ""})")
+        // Whatever `debug` says, as on iPhone: only the app's developer can put it right.
+        CallLog.error("chat \"${graine.name}\": refused (${e.code.wire}${e.reason?.let { ", $it" } ?: ""}): ${e.message}")
         transcript.deliver(GraineChatTurn.Delivery.SENDING, GraineChatTurn.Delivery.FAILED)
         setState(connected = false, connecting = false)
         report { it.onError(e.message) }
@@ -846,18 +906,8 @@ class GraineChat internal constructor(
     }
 
     private fun onForeground(fg: Boolean) {
-        if (!fg) {
-            // As a call does: a conversation does not go on in the pocket. It comes back with the app.
-            if (graine.config.endOnBackground && (session != null || opening || retry != null)) {
-                cancelRetry()
-                shut()
-                setState(connected = false, connecting = false)
-                changed()
-            }
-        } else if (wanted && surfaces > 0 && session == null && !opening && retry == null && !failed && !disconnected) {
-            openSession()
-            changed()
-        }
+        // As a call does: a conversation does not go on in the pocket. It comes back with the app.
+        if (fg) comeBack() else if (graine.config.endOnBackground) hold("the app went to the background; it connects again when the app is back")
     }
 
     /**
@@ -869,7 +919,10 @@ class GraineChat internal constructor(
     private fun closeWhenIdle() {
         main.removeCallbacks(closeUnseen)
         val left = maxOf(lastActivity, unseenSince) + closeDelayMs - scheduler.now()
-        if (left > 0) main.postDelayed(closeUnseen, left) else close()
+        if (left > 0) { main.postDelayed(closeUnseen, left); return }
+        if (inPlay) log("closed: no screen has shown it for $closeDelaySeconds s")
+        openedSize = null
+        hangUp()
     }
 
     /** The conversation opened or carried a message, either way: it is not idle — and, with no window showing it, its wait starts again. */
@@ -898,17 +951,20 @@ class GraineChat internal constructor(
             // What a history on this connection replaces: what is settled now, before the waiting lines go.
             transcript.opened()
             holdingLines = true
+            begun = false
+            log("connected")
             setState(connected = true, connecting = false)
             changed()
         }
 
         override fun onHeldSent() = mine {
             holdingLines = false
+            if (!begun) log("no message from the agent after ${TextChatSession.OPENING_WAIT_MS / 1000} s; if none follows, check its welcome message in the dashboard")
             if (transcript.waitingSent(SystemClock.uptimeMillis())) { scheduleTick(); changed() }
         }
 
         override fun onFailed(error: String) = mine {
-            CallLog.debug("chat: $error")
+            log("could not connect: $error")
             dropped()
         }
 
@@ -921,13 +977,14 @@ class GraineChat internal constructor(
 
         override fun onClosed(code: Int, error: String?, unsent: List<String>) = mine {
             outbox.addAll(0, unsent)
-            CallLog.debug("chat closed ($code${error?.let { ": $it" } ?: ""})")
+            log("the connection closed ($code${error?.let { ": $it" } ?: ""})")
             // Graine ended it itself — idle, or the session's time limit: it does not come back by itself.
             if (code == TextChatSession.CLOSE_IDLE || code == TextChatSession.CLOSE_TIME_LIMIT) disconnected = true
             dropped()
         }
 
         override fun onAgentTurnStart(opening: Boolean) = heard {
+            begins("the agent's first message arrived")
             transcript.agentTurnStart(System.currentTimeMillis(), opening)
             // A new turn: the replies suggested for the one before it are spent.
             quickReplies = emptyList()
@@ -971,6 +1028,7 @@ class GraineChat internal constructor(
             // The conversation continues: the earlier lines, before any agent message. Never reported as new ones.
             // Replies suggested before it belong to a moment that has been replaced. A frame that restores nothing
             // still says the conversation continued: the agent's next turn opens no new one.
+            begins("the user's earlier conversation goes on (${turns.size} messages), so there is no new welcome message")
             if (transcript.restore(turns)) { quickReplies = emptyList(); changed() }
         }
 
@@ -1009,6 +1067,18 @@ class GraineChat internal constructor(
     private fun fresh() = goingOn()
 
     // ── plumbing ──────────────────────────────────────────────────────────
+
+    /** The log has said how this connection began: with the agent's first message, or an earlier conversation. */
+    private var begun = false
+
+    private fun begins(how: String) {
+        if (begun) return
+        begun = true
+        log(how)
+    }
+
+    /** A line for the app's developer ([GraineConfig.debug]): which agent's chat, and what became of it. Never what was said. */
+    private fun log(what: String) = CallLog.debug("chat \"${graine.name}\": $what")
 
     private fun setState(connected: Boolean, connecting: Boolean) {
         // Connected, given up or hung up: whatever drop was being remade is over.

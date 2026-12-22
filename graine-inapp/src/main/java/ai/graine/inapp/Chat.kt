@@ -884,6 +884,9 @@ internal class ChatTranscript(private val cap: Int = MAX_LINES) {
         return list.map { it.text }
     }
 
+    /** The customer's lines still waiting to go out, in order: what the next connection sends. */
+    fun waiting(): List<String> = list.filter { it.role == Role.CUSTOMER && it.delivery == GraineChatTurn.Delivery.SENDING }.map { it.text }
+
     /** The agent ended the conversation, on a connection still open: no line is being written, and no reply is waited for. */
     fun conversationEnded() {
         closeLive()

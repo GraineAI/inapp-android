@@ -1,3 +1,18 @@
+## 0.15.11
+
+- **A chat opened during a call connects when the call is over.** One conversation runs at a time, so a chat waits while a
+  phone-style call is on. One that your app opened during the call, or as the call ended, stayed `IDLE` afterwards, with
+  no welcome. It now connects by itself once the call is over, and the agent's welcome follows.
+- **An agent you add after your app's first screen keeps its chat.** When `GraineInApp.init` ran for an agent with a
+  screen already open, the next change of screen counted as your app going to the background, and that agent's chat was
+  closed. We still recommend adding every agent in `Application.onCreate`.
+- **With `debug = true`, the log says what each chat is doing.** Filter logcat on the tag `Graine`:
+  `chat "support": waiting for the call to end; it connects then`, `connected`, `the agent's first message arrived`, and
+  the reason when a chat closes. What the user and the agent say is not in these lines.
+- Nothing to change in your app. Update `inapp-android` and `inapp-android-rtc` together, both to 0.15.11. They are on
+  Graine's own Maven repository, [maven.graine.ai](https://maven.graine.ai): your build needs the lines the
+  [guide](https://www.graine.ai/docs/in-app/maven#add-it-to-your-build) shows.
+
 ## 0.15.10
 
 - **"Couldn't load · tap to retry" works when your app was opened with no network.** The voice bar cannot load its agent

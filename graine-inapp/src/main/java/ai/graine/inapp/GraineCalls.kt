@@ -97,6 +97,14 @@ class GraineCalls internal constructor(
     }
     /** A native call is ringing, connecting or live — what the chat steps aside for. */
     private var nativeLive = false
+
+    /**
+     * A call has the line: it rings, connects, is on, or has just ended and is
+     * letting go of what it held (ENDED, a moment before IDLE). The one answer
+     * for everything that waits for a call to be over — every chat, the voice
+     * bar — and the moment they are told.
+     */
+    internal val holdsTheLine: Boolean get() = state != GraineCallState.IDLE
     /** The ring rung again only to be answered at once ([ringAgain]): its notification is the one already there. Main thread. */
     private var quietRing: String? = null
     /** When the ringing call stops ringing, by its id, on the wall clock: what its notification carries ([ringOutlived]). Main thread. */
@@ -297,7 +305,7 @@ class GraineCalls internal constructor(
 
     init {
         CallLog.enabled = home.config.debug || AppShared.all().any { it.config.debug }
-        CallLog.sink = { message, t -> if (t != null) Log.e(GraineInApp.TAG, message, t) else Log.d(GraineInApp.TAG, message) }
+        GraineInApp.logToLogcat()
         app.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
             override fun onActivityResumed(a: Activity) { front = WeakReference(a); onResumed(a) }
             override fun onActivityPaused(a: Activity) {
@@ -1126,7 +1134,9 @@ class GraineCalls internal constructor(
         state = s
         call = c
         if (s == GraineCallState.CONNECTING && c != null && tap?.first != c.callId) tap = c.callId to scheduler.now()
-        val live = s != GraineCallState.IDLE && s != GraineCallState.ENDED
+        // Told as [holdsTheLine] turns, never at ENDED: a chat asked to come back while the call still held the line was
+        // refused, and nothing asked it again (a client's app, 22 Dec 2026: a call with one agent, then an idle chat).
+        val live = holdsTheLine
         if (live != nativeLive) { nativeLive = live; GraineInApp.nativeCallChanged(live) }
         transports.onState(s, c)
         when (s) {

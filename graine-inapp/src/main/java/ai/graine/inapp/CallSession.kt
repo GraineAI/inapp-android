@@ -87,12 +87,14 @@ internal object PlatformHttp : HttpPost {
     }
 }
 
-/** Debug logging for the call path — logcat on a phone (only when GraineConfig.debug), nothing in JVM tests. */
+/** The SDK's log, for a call and a chat — logcat on a phone, under "Graine" ([GraineInApp.logToLogcat]). */
 internal object CallLog {
     @Volatile var enabled = false
     @Volatile var sink: ((String, Throwable?) -> Unit)? = null
 
+    /** For a developer reading along: only with [GraineConfig.debug]. Facts, never what was said, who the customer is, or a key. */
     fun debug(message: String) { if (enabled) sink?.invoke(message, null) }
+    /** Something the app's developer must see, whatever `debug` says. */
     fun error(message: String, t: Throwable? = null) { sink?.invoke(message, t) }
 }
 

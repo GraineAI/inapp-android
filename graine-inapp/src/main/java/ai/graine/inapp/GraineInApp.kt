@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Typeface
 import android.os.Bundle
+import android.util.Log
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.net.HttpURLConnection
@@ -367,14 +368,17 @@ class GraineInApp private constructor(
 
     /** This agent's chat is opening: every web view call, and every other agent's chat, ends. */
     internal fun chatOpening() {
-        for (g in AppShared.all()) {
-            g.endWebViewCall()
-            if (g !== this) g.endChat()
-        }
+        for (g in AppShared.all()) g.endWebViewCall()
+        otherChatsEnd()
     }
 
-    /** True while a native call is ringing, connecting or live — the web view engine must not start one too. */
-    internal fun nativeCallLive(): Boolean = AppShared.callsIfMade()?.let { it.state != GraineCallState.IDLE } ?: false
+    /** The customer is in this agent's chat: every other agent's ends, one on hold for a call too. */
+    internal fun otherChatsEnd() {
+        for (g in AppShared.all()) if (g !== this) g.endChat()
+    }
+
+    /** True while a native call has the line ([GraineCalls.holdsTheLine]) — the web view engine must not start one too, and a chat waits for its end. */
+    internal fun nativeCallLive(): Boolean = AppShared.callsIfMade()?.holdsTheLine ?: false
 
     /**
      * ANSWER A COMPONENT the agent drew, from a UI of your own — on whichever
@@ -2252,9 +2256,23 @@ class GraineInApp private constructor(
 
     // ── the app's lifecycle ─────────────────────────────────────────────────
 
-    private var started = 0
+    /**
+     * The app's activities that are up: started, not stopped. A set, not a
+     * count: an agent is often made while a screen is already up — a second
+     * agent when its feature is reached, a first one from Compose — and never
+     * hears that screen start. One short for good, a count read the next screen
+     * to open (the app's own, the call screen, the chat screen) as the app
+     * leaving, and hung the agent's chat up in front of the customer. Such a
+     * screen is taken in by whatever is heard of it first: resumed, or paused.
+     */
+    private val up: MutableSet<Activity> = java.util.Collections.newSetFromMap(java.util.WeakHashMap())
     internal var foreground = true
         private set
+
+    private fun cameUp(a: Activity) {
+        up.add(a)
+        if (!foreground) { foreground = true; foregroundWatchers.forEach { it(true) } }
+    }
     internal val foregroundWatchers = CopyOnWriteArraySet<(Boolean) -> Unit>()
 
     /** Bars to tell when the full-screen chat one of them opened ([GraineChatActivity]) was closed. */
@@ -2284,22 +2302,20 @@ class GraineInApp private constructor(
             override fun onLowMemory() {}
         })
         application.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
-            override fun onActivityStarted(a: Activity) {
-                started++
-                if (!foreground) { foreground = true; foregroundWatchers.forEach { it(true) } }
-            }
+            override fun onActivityStarted(a: Activity) = cameUp(a)
             override fun onActivityStopped(a: Activity) {
-                started = (started - 1).coerceAtLeast(0)
-                if (started == 0 && foreground) { foreground = false; foregroundWatchers.forEach { it(false) } }
+                up.remove(a)
+                if (up.isEmpty() && foreground) { foreground = false; foregroundWatchers.forEach { it(false) } }
             }
             override fun onActivityCreated(a: Activity, b: Bundle?) {}
             // The engine goes where the customer goes; a call carries on across activities.
             override fun onActivityResumed(a: Activity) {
+                cameUp(a)
                 if (voiceLazy.isInitialized()) voice.follow(a)
                 // The app's own screens: the SDK's call and chat screens are not what the customer is doing in the app.
                 if (config.captureTaps && a !is GraineCallActivity && a !is GraineChatActivity) runCatching { TapCapture.install(a) { name -> tap(name) } }
             }
-            override fun onActivityPaused(a: Activity) {}
+            override fun onActivityPaused(a: Activity) = cameUp(a)
             override fun onActivitySaveInstanceState(a: Activity, b: Bundle) {}
             override fun onActivityDestroyed(a: Activity) { if (voiceLazy.isInitialized()) voice.release(a) }
         })
@@ -2372,7 +2388,12 @@ class GraineInApp private constructor(
         /** FCM's new token: kept, and registered by every agent with its own key, so each agent's workspace can ring this install. */
         internal fun tokenChanged(token: String) = AppShared.all().forEach { it.pushTokenChanged(token) }
 
-        /** A native call went live (it holds every chat) or ended (each chat the customer is in comes back). */
+        /** The SDK's log lines go to logcat from now on: the first agent, or the call engine, was made. */
+        internal fun logToLogcat() {
+            if (CallLog.sink == null) CallLog.sink = { message, t -> if (t != null) Log.e(TAG, message, t) else Log.d(TAG, message) }
+        }
+
+        /** A native call took the line (it holds every chat) or let go of it (each chat the customer is in comes back). */
         internal fun nativeCallChanged(live: Boolean) = AppShared.all().forEach { g -> if (g.chatLazy.isInitialized()) g.chat.nativeCall(live) }
 
         /**
@@ -2404,7 +2425,8 @@ class GraineInApp private constructor(
             // The choice is the user's it was made for: before a session names the trait, a switch could not be seen.
             identity.set(t, AppShared.memory, madeFor = AppShared.memoryFor)
         }
-        // The call engine's log follows the agents: any one of them in debug turns it on.
+        // The SDK's log follows the agents: any one of them in debug turns it on — for a chat too, in an app that never calls.
+        logToLogcat()
         if (config.debug) CallLog.enabled = true
         watchLifecycle()
         // Back in the foreground: the next call's grant is checked — nothing is sent while it holds (RtcDirect.kt).

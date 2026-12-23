@@ -297,6 +297,35 @@ class ChatStateTest {
         assertClosedNormally(g, s)
     }
 
+    @Test fun aChatThePageGuideFoldedAwayStaysThirtySecondsPastItsLastAction() {
+        val g = agent()
+        val s = shownOnline(g)
+        // The guide folds the chat back to the bar: held first, then no window shows it.
+        g.chat.holdOpen(30_000); settle()
+        g.chat.shown(false); settle()
+        clock.advance(15_000)
+        assertTrue("past the usual 15 seconds, the guide holds it", g.chat.connected)
+        // The guide acts again 25 seconds in: 30 seconds from then.
+        clock.advance(10_000)
+        g.chat.holdOpen(30_000); settle()
+        clock.advance(30_000 - 1)
+        assertTrue(g.chat.connected)
+        clock.advance(1)
+        assertClosedNormally(g, s)
+    }
+
+    @Test fun theGuidesHoldOutlastsACloseDelayOfZero() {
+        val g = agent(GraineConfig("https://www.graine.ai", "pk_state", chatCloseDelaySeconds = 0))
+        val s = shownOnline(g)
+        g.chat.holdOpen(30_000); settle()
+        g.chat.shown(false); settle()
+        assertTrue("not closed the moment no window shows it", g.chat.connected)
+        clock.advance(30_000 - 1)
+        assertTrue(g.chat.connected)
+        clock.advance(1)
+        assertClosedNormally(g, s)
+    }
+
     @Test fun theCloseDelayIsKeptWithinZeroToThreeHundredSeconds() {
         assertEquals("the config's default", 15, GraineConfig("https://www.graine.ai", "pk_state").chatCloseDelaySeconds)
         for ((asked, kept) in listOf(-5 to 0, 0 to 0, 15 to 15, 300 to 300, 301 to 300, 1000 to 300, Int.MIN_VALUE to 0, Int.MAX_VALUE to 300)) {

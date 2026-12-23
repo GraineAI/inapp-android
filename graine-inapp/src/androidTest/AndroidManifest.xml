@@ -15,5 +15,10 @@
             android:name="ai.graine.inapp.CallScreenGalleryActivity"
             android:exported="true"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
+        <!-- The page guide on a device: marked controls, the buddy, and every action (PageGuideCheckActivity.kt). -->
+        <activity
+            android:name="ai.graine.inapp.PageGuideCheckActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar" />
     </application>
 </manifest>

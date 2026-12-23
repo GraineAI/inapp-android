@@ -263,6 +263,8 @@ class GraineChat internal constructor(
     private var unseenSince = 0L
     /** When the conversation last opened or carried a message either way, on the scheduler's clock: idle since then. */
     private var lastActivity = 0L
+    /** The page guide folded the chat away to act in the app: it stays connected at least until then, on the scheduler's clock. */
+    private var heldUntil = 0L
     private val closeUnseen = Runnable { if (unseen) closeWhenIdle() }
     private val tick = Runnable { if (transcript.tick(SystemClock.uptimeMillis())) changed(); scheduleTick() }
 
@@ -920,11 +922,21 @@ class GraineChat internal constructor(
      */
     private fun closeWhenIdle() {
         main.removeCallbacks(closeUnseen)
-        val left = maxOf(lastActivity, unseenSince) + closeDelayMs - scheduler.now()
+        val left = maxOf(maxOf(lastActivity, unseenSince) + closeDelayMs, heldUntil) - scheduler.now()
         if (left > 0) { main.postDelayed(closeUnseen, left); return }
         if (inPlay) log("closed: no screen has shown it for $closeDelaySeconds s")
         openedSize = null
         hangUp()
+    }
+
+    /**
+     * The page guide stepped the chat aside to act in the app (contract
+     * page-guide/1 §10.4): the conversation stays connected for at least [ms]
+     * more, whatever the close delay — each action it takes holds it again.
+     */
+    internal fun holdOpen(ms: Long): Unit = onMain {
+        heldUntil = maxOf(heldUntil, scheduler.now() + ms)
+        if (unseen) closeWhenIdle()
     }
 
     /** The conversation opened or carried a message, either way: it is not idle — and, with no window showing it, its wait starts again. */

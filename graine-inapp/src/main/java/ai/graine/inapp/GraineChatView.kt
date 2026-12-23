@@ -194,6 +194,10 @@ class GraineChatActivity : Activity() {
     /** Opened by the bar for a full-screen chat: the chevron leads, and closing it is the bar's chevron. */
     private var fromBar = false
 
+    /** The agent this screen's chat is with, and whether a bar opened it: the page guide folds it away (§10.4). */
+    internal val guideAgent: GraineInApp? get() = graine
+    internal val guideFromBar: Boolean get() = fromBar
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val named = intent?.getStringExtra(GraineCalls.EXTRA_AGENT)?.let { AppShared.key(it) }

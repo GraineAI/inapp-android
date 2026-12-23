@@ -411,16 +411,20 @@ internal object ContextFrame {
      *    refused mid-sentence;
      *  - otherwise every registered action is offered;
      *  - nothing registered and nothing stated leaves the key out, so a
-     *    momentarily empty registry never disarms the agent.
+     *    momentarily empty registry never disarms the agent;
+     *  - the page guide's own actions ([guide], registered while it is on —
+     *    contract page-guide/1 §10.1) are offered on every screen: after a
+     *    stated list, those it does not name.
      */
-    fun availableActions(stated: List<String>?, registered: Collection<String>): List<String>? {
-        if (stated != null) return stated.filter { it in registered }
+    fun availableActions(stated: List<String>?, registered: Collection<String>, guide: Collection<String> = emptyList()): List<String>? {
+        if (stated != null) return stated.filter { it in registered } + guide.filter { it in registered && it !in stated }
         return if (registered.isEmpty()) null else registered.toList()
     }
 
     /**
      * The frame. With [registered] (the SDK passes its handlers), the actions
      * follow [availableActions]; without it, a screen's own list is carried as stated.
+     * [page] is the page guide's snapshot of what the app marked (§10.3), beside the screen.
      */
     fun build(
         screen: GraineScreen?,
@@ -430,8 +434,10 @@ internal object ContextFrame {
         appVersion: String?,
         recentEvents: List<JSONObject>,
         registered: Collection<String>? = null,
+        page: JSONObject? = null,
+        guideActions: Collection<String> = emptyList(),
     ): JSONObject? {
-        if (screen == null && identity.isEmpty() && recentEvents.isEmpty()) return null
+        if (screen == null && identity.isEmpty() && recentEvents.isEmpty() && page == null) return null
         val ctx = JSONObject()
         if (screen != null) {
             ctx.put("screen", screen.screen)
@@ -462,10 +468,12 @@ internal object ContextFrame {
             if (screen.data.isNotEmpty()) ctx.put("data", Protocol.toJson(screen.data))
             ctx.put("idle_ms", (nowMs - screenSinceMs).coerceAtLeast(0))
         }
+        // What the app marked, masked with the screen.
+        page?.let { ctx.put("page", it) }
         if (identity.isNotEmpty()) ctx.put("user", JSONObject(identity as Map<*, *>))
         appVersion?.let { ctx.put("app_version", it) }
         if (recentEvents.isNotEmpty()) ctx.put("recent_events", JSONArray(recentEvents))
-        val actions = if (registered != null) availableActions(screen?.availableActions, registered) else screen?.availableActions
+        val actions = if (registered != null) availableActions(screen?.availableActions, registered, guideActions) else screen?.availableActions
         return JSONObject()
             .put("context", Masking.deep(ctx))
             .apply { actions?.let { put("availableActions", JSONArray(it)) } }

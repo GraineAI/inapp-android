@@ -241,6 +241,12 @@ class GraineAgentBarView @JvmOverloads constructor(
     private var bigChat: ChatWindowDialog? = null
     /** The full-screen chat this bar opened ([GraineChatActivity]) is up. */
     private var screenOpen = false
+    /**
+     * The page guide folded this bar's chat away to show the person something
+     * in the app (contract page-guide/1 §10.4): the conversation is kept, the
+     * bar says it is still there, and one tap on its words brings it back.
+     */
+    private var guideAside = false
     /** The app's opens of the chat ([GraineChat.open]) this bar has seen: a new one moves it to the chat. */
     private var seenOpens = 0
     /** That full-screen chat was closed: do what the chevron does. */
@@ -348,6 +354,7 @@ class GraineAgentBarView @JvmOverloads constructor(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        GuideBars.add(this)
         graine.addListener(this)
         graine.chatScreenWatchers.add(screenClosed)
         graine.chatScreenCallWatchers.add(screenCall)
@@ -363,6 +370,7 @@ class GraineAgentBarView @JvmOverloads constructor(
     }
 
     override fun onDetachedFromWindow() {
+        GuideBars.remove(this)
         voice.barShown(this, false)
         graine.removeListener(this)
         graine.chatScreenWatchers.remove(screenClosed)
@@ -593,6 +601,9 @@ class GraineAgentBarView @JvmOverloads constructor(
         val s = surfaces()
         val inChat = source != null && s?.start == "chat"
         val canSwitch = source != null && s?.canSwitch == true
+        // Folded away by the page guide: kept, and said so, until the person brings it back (or leaves the chat).
+        if (!inChat) guideAside = false
+        val aside = guideAside
         val failed = voice.connectivity == Connectivity.FAILED
         val callFailed = voice.callFailed
 
@@ -618,7 +629,7 @@ class GraineAgentBarView @JvmOverloads constructor(
             slowConnect = voice.slowConnect,
             connectingText = l.loader.text.connecting ?: VoiceBar.DEFAULT_CONNECTING,
         ))
-        val moment = status.loader
+        val moment = if (aside) null else status.loader
         if (moment != null) {
             // Waiting: the status line IS the loader the brand chose, in its words for this moment —
             // or the bar's own, when it has some ("Still connecting…").
@@ -640,21 +651,25 @@ class GraineAgentBarView @JvmOverloads constructor(
                 statusSlot.removeAllViews()
                 statusSlot.addView(statusRow)
             }
-            statusText.text = status.text
-            meter.visibility = if (status.meter) VISIBLE else GONE
+            statusText.text = if (aside) GuideAside.BAR_WORDS else status.text
+            meter.visibility = if (status.meter && !aside) VISIBLE else GONE
         }
         // "Couldn’t load · tap to retry" and "Couldn’t connect · tap to retry" mean the words too, not only
         // the microphone: a failed load reloads the page, a call nothing could carry is placed again.
         val chatRetries = inChat && source?.failed == true && source.online.not()
         val retries = ((failed || callFailed) && !inChat) || chatRetries
-        words.setOnClickListener(if (retries) OnClickListener {
-            when {
-                chatRetries -> retryChat()
-                voice.connectivity == Connectivity.FAILED -> voice.retry()
-                else -> voice.start()
+        words.setOnClickListener(when {
+            aside -> OnClickListener { guideBringBack() }
+            retries -> OnClickListener {
+                when {
+                    chatRetries -> retryChat()
+                    voice.connectivity == Connectivity.FAILED -> voice.retry()
+                    else -> voice.start()
+                }
             }
-        } else null)
-        words.isClickable = retries
+            else -> null
+        })
+        words.isClickable = aside || retries
 
         // The way to the other surface, only when both are offered.
         switchButton.visibility = if (canSwitch) VISIBLE else GONE
@@ -688,8 +703,10 @@ class GraineAgentBarView @JvmOverloads constructor(
             metrics.widthPixels / metrics.density.toDouble(), metrics.heightPixels / metrics.density.toDouble(),
         )
         // A sheet or a panel needs an activity to open its window from; a bar made without one keeps the compact window.
-        val presentation = if ((decided == ChatWindowLayout.Presentation.SHEET || decided == ChatWindowLayout.Presentation.PANEL) &&
+        val fits = if ((decided == ChatWindowLayout.Presentation.SHEET || decided == ChatWindowLayout.Presentation.PANEL) &&
             Ui.activity(context) == null) ChatWindowLayout.Presentation.WINDOW else decided
+        // Folded away by the page guide: no window shows it until the person brings it back.
+        val presentation = if (aside) null else fits
         showBigChat(source, presentation)
 
         // Above the bar: the compact chat window in the chat, else the line being said on a call.
@@ -716,8 +733,8 @@ class GraineAgentBarView @JvmOverloads constructor(
             chatSlot.visibility = GONE
         }
         chatShown = presentation == ChatWindowLayout.Presentation.WINDOW
-        // The chat connects while this bar shows it, and only then.
-        showChat(inChat && isAttachedToWindow && isShown)
+        // The chat connects while this bar shows it, and only then (folded away, the guide holds it a while).
+        showChat(inChat && isAttachedToWindow && isShown && !aside)
 
         // The voice's captions switch (CC) can hide the card; what is said is kept either way.
         val showCaption = !inChat && voice.connected && voice.captionsOn && !lastCaption.isNullOrBlank()
@@ -740,6 +757,7 @@ class GraineAgentBarView @JvmOverloads constructor(
 
     /** Hang up, THEN close: the goodbye leaves the speaker first, and a page torn down sooner files the call as dropped. */
     private fun pressEnd() {
+        guideAside = false
         val live = voice.connected || voice.connecting
         if (live) voice.end()
         // Closing a chat-only bar ends the chat, as hanging up ends a call.
@@ -754,6 +772,7 @@ class GraineAgentBarView @JvmOverloads constructor(
     }
 
     private fun switchSurface() {
+        guideAside = false
         val next = if (surfaces()?.start == "chat") "voice" else "chat"
         // Into the chat, the call ends: two conversations with one agent is the agent answering twice.
         if (next == "chat" && (voice.connected || voice.connecting)) voice.end()
@@ -854,6 +873,37 @@ class GraineAgentBarView @JvmOverloads constructor(
     }
 
     private fun px(dp: Double): Int = Ui.dp(context, dp.toFloat())
+
+    // ── the page guide (contract page-guide/1 §10.4) ─────────────────────────
+
+    /** This bar's chat covers the app: a phone's sheet, or the full screen it opened. A tablet's panel sits beside it. */
+    internal fun guideCovers(): Boolean = !guideAside && (screenOpen ||
+        bigChat?.let { it.isShowing && it.presentation == ChatWindowLayout.Presentation.SHEET } == true)
+
+    /** A sheet, a panel or this bar's full-screen chat is over the app. */
+    internal fun guideSheetShowing(): Boolean = bigChat?.isShowing == true || screenOpen
+
+    /** This bar has the conversation: on screen, or folded away by the guide. */
+    internal fun guideShowsChat(): Boolean = chatOnScreen || guideAside
+
+    /** Fold the chat back to the bar: the conversation is kept, the bar says it is still there. */
+    internal fun guideStepAside() {
+        if (guideAside) return
+        guideAside = true
+        if (screenOpen) {
+            // Its close then finds nothing left to do (screenOpen is already false).
+            screenOpen = false
+            GuideScreens.chatScreen()?.takeIf { it.guideFromBar && it.guideAgent === graine }?.finish()
+        }
+        refresh()
+    }
+
+    /** One tap on the bar's words: the chat is back, and stays while the guide is on this answer. */
+    private fun guideBringBack() {
+        guideAside = false
+        graine.guide?.personReopened()
+        refresh()
+    }
 
     // ── dragging: the customer decides where it sits ───────────────────────
 

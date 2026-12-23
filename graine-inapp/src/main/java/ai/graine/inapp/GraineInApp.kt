@@ -101,6 +101,15 @@ data class GraineConfig @JvmOverloads constructor(
      * none and changes nothing. New in 0.14.4.
      */
     val tokenProvider: GraineTokenProvider? = null,
+    /**
+     * The page guide in this app: on, the default, the guide works here once
+     * the dashboard turns it on for apps (Embed & Widgets → Page guide → In
+     * your apps) — it sees only what you mark ([GraineGuide.mark]) and acts
+     * only as the dashboard and your veto allow. False keeps it off in this
+     * build, whatever the dashboard says: nothing is offered, sent or drawn.
+     * New in 0.16.0.
+     */
+    val pageGuide: Boolean = true,
 ) {
     data class Timing @JvmOverloads constructor(
         val stallMs: Long = 15_000,
@@ -420,6 +429,8 @@ class GraineInApp private constructor(
         val live = (voiceLazy.isInitialized() && voice.connected) || (chatLazy.isInitialized() && chat.connected)
         friction.onCall(live, android.os.SystemClock.uptimeMillis())
         armStall()
+        // While a conversation is open, the page guide's snapshot follows the screen.
+        guideRuntime?.let { r -> main.post { r.conversationChanged() } }
     }
 
     /**
@@ -1433,10 +1444,43 @@ class GraineInApp private constructor(
     internal fun currentContextFrame(): JSONObject? {
         // The app's screen and events; this agent's view of the user, and the actions registered on it.
         // The screen's own list narrowed to what this build registered; with none stated, everything registered.
+        // While the page guide is on: what the app marked, beside the screen, and the guide's actions on every screen.
+        val guide = guideRuntime
         val frame = ContextFrame.build(AppShared.screen, AppShared.screenSince, System.currentTimeMillis(),
-            variables.identity(), config.appVersion, AppShared.events(), registered = actions.keys) ?: return null
+            variables.identity(), config.appVersion, AppShared.events(), registered = actions.keys,
+            page = guide?.pageForFrame(), guideActions = if (guide != null) actions.overlayKeys else emptySet()) ?: return null
         return frame.put("seq", contextSeq.incrementAndGet())
     }
+
+    // ── the page guide in this app (contract page-guide/1 §10) ──────────────
+
+    /** Made the first time a session turns the guide on; read from the main thread and a native call's thread. */
+    @Volatile private var guideRuntime: GuideRuntime? = null
+
+    internal val guide: GuideRuntime? get() = guideRuntime
+
+    /** The session's `appGuide`, as served: the guide comes on, changes, or goes off. Off and never on, nothing is made. */
+    private fun guideSession(raw: Any?) {
+        val on = config.pageGuide && AppGuideSession.parse(raw) != null
+        val r = guideRuntime ?: if (on) GuideRuntime(this).also { guideRuntime = it } else return
+        r.onSession(raw)
+    }
+
+    /** The guide's handlers, over the app's of the same names; empty takes them away. */
+    internal fun setGuideActions(set: Map<String, ActionHandler>) {
+        actions.setOverlay(set)
+        scheduleContext()
+    }
+
+    /** What the guide shows the agent changed: a frame carries it, at the context's pace. */
+    internal fun guideChanged() = scheduleContext()
+
+    /** A conversation is open: the voice call, the chat, or a native call. */
+    internal fun conversationLive(): Boolean =
+        (voiceLazy.isInitialized() && voice.connected) || (chatLazy.isInitialized() && chat.connected) || nativeCallLive()
+
+    /** The chat exists (it is made when first read). */
+    internal val chatMade: Boolean get() = chatLazy.isInitialized()
 
     /**
      * Paced as the React Native client paces it ([ContextThrottle]): the first
@@ -1533,9 +1577,14 @@ class GraineInApp private constructor(
         private val deadlineMs: Long = Protocol.ACTION_DEADLINE_MS,
     ) {
         private val handlers = LinkedHashMap<String, ActionHandler>()
+        /** The page guide's own handlers while it is on: over the app's of the same names, which come back when it goes. */
+        private val overlay = LinkedHashMap<String, ActionHandler>()
 
         /** The names registered now. */
-        val keys: Set<String> get() = synchronized(handlers) { LinkedHashSet(handlers.keys) }
+        val keys: Set<String> get() = synchronized(handlers) { LinkedHashSet(handlers.keys).apply { addAll(overlay.keys) } }
+
+        /** The page guide's names registered now. */
+        val overlayKeys: Set<String> get() = synchronized(handlers) { LinkedHashSet(overlay.keys) }
 
         /** Registers [handler] under [name], replacing any other. What it returns unregisters this one only. */
         fun register(name: String, handler: ActionHandler): () -> Unit {
@@ -1543,10 +1592,18 @@ class GraineInApp private constructor(
             return { synchronized(handlers) { if (handlers[name] === handler) handlers.remove(name) } }
         }
 
+        /** The page guide's handlers, all at once (contract page-guide/1 §10.1); empty takes them away. */
+        fun setOverlay(set: Map<String, ActionHandler>) {
+            synchronized(handlers) {
+                overlay.clear()
+                overlay.putAll(set)
+            }
+        }
+
         /** Called on the main thread. Always answers, exactly once. */
         fun execute(name: String, args: JSONObject, answer: (ActionResult) -> Unit) {
             requested(name)
-            val handler = synchronized(handlers) { handlers[name] }
+            val handler = synchronized(handlers) { overlay[name] ?: handlers[name] }
             var answered = false
             var cancelDeadline: () -> Unit = {}
             // Every answer arrives here on the main thread, so the flag needs no lock.
@@ -1862,6 +1919,8 @@ class GraineInApp private constructor(
                     armStall()
                     announceVariables()
                     announceIdentity()
+                    // The page guide, only while the dashboard turns it on for apps and this build allows it.
+                    runCatching { guideSession(sessionServed?.opt("appGuide")) }
                     scheduleContext()
                     listeners.forEach { it.onSessionReady(s) }
                     // Graine rings this app's users itself: say where this install can be rung.
@@ -2312,10 +2371,18 @@ class GraineInApp private constructor(
                 if (voiceLazy.isInitialized()) voice.follow(a)
                 // The app's own screens: the SDK's call and chat screens are not what the customer is doing in the app.
                 if (config.captureTaps && a !is GraineCallActivity && a !is GraineChatActivity) runCatching { TapCapture.install(a) { name -> tap(name) } }
+                // Which screen the person is on, for the page guide (held weakly; nothing more).
+                GuideScreens.resumed(a)
             }
-            override fun onActivityPaused(a: Activity) = cameUp(a)
+            override fun onActivityPaused(a: Activity) {
+                cameUp(a)
+                GuideScreens.paused(a)
+            }
             override fun onActivitySaveInstanceState(a: Activity, b: Bundle) {}
-            override fun onActivityDestroyed(a: Activity) { if (voiceLazy.isInitialized()) voice.release(a) }
+            override fun onActivityDestroyed(a: Activity) {
+                if (voiceLazy.isInitialized()) voice.release(a)
+                GuideScreens.destroyed(a)
+            }
         })
     }
 
@@ -2392,7 +2459,11 @@ class GraineInApp private constructor(
         }
 
         /** A native call took the line (it holds every chat) or let go of it (each chat the customer is in comes back). */
-        internal fun nativeCallChanged(live: Boolean) = AppShared.all().forEach { g -> if (g.chatLazy.isInitialized()) g.chat.nativeCall(live) }
+        internal fun nativeCallChanged(live: Boolean) = AppShared.all().forEach { g ->
+            if (g.chatLazy.isInitialized()) g.chat.nativeCall(live)
+            // A native call is a conversation too: the page guide's snapshot follows the screen while it is on.
+            g.guideRuntime?.let { r -> g.main.post { r.conversationChanged() } }
+        }
 
         /**
          * THE CALLS HOST'S TOKEN (CLIENT-TOKENS.md §2.4): React Native's or

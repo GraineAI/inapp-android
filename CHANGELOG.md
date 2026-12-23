@@ -1,3 +1,10 @@
+## 0.15.13
+
+- **The same library as 0.15.12, with the new number.** Every Graine library has the same version, and this one changes
+  the times in Kotlin Multiplatform. Nothing in `inapp-android` or `inapp-android-rtc` changed, and there is nothing to
+  change in your app. Update both together. They are on Graine's own Maven repository, [maven.graine.ai](https://maven.graine.ai): your build needs the lines the
+  [guide](https://www.graine.ai/docs/in-app/maven#add-it-to-your-build) shows.
+
 ## 0.15.12
 
 - **A chat opened well after your app no longer waits on a dropped connection.** A phone keeps a finished request's

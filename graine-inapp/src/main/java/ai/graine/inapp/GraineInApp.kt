@@ -43,7 +43,8 @@ data class GraineConfig @JvmOverloads constructor(
      * Log every message across the bridge, both ways, and the engine page's
      * own console, to logcat under the tag "Graine". Off by default; turn it
      * on in debug builds — "the agent did not speak" is answered in one read
-     * of this log, and unanswerable without it.
+     * of this log, and unanswerable without it. What was said is logged as its
+     * length and an app's data as its field names: never a word or a value.
      */
     val debug: Boolean = false,
     /**

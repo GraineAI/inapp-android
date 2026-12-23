@@ -5,8 +5,8 @@ package ai.graine.inapp
  *
  * "The agent did not speak" has three different causes — no audio arrived,
  * audio arrived and was not played, or the server closed the socket — and
- * from outside they look identical. This counts frames by type, prints the
- * non-audio ones, and prints the close code and reason.
+ * from outside they look identical. This counts frames by type, names the
+ * non-audio ones with their length, never their words, and prints the close code and reason.
  *
  * The URL is cut at '?', so a ticket or a context token never reaches logcat.
  * Installed at page-finished: the page opens its socket only when a call
@@ -24,7 +24,7 @@ internal object SocketTrace {
     ws.addEventListener('message', function(e){
       var type = 'binary', text = '';
       if (typeof e.data === 'string') {
-        try { var d = JSON.parse(e.data); type = d.type || d.event || '?'; if (typeof d.data === 'string') text = d.data.slice(0, 90); }
+        try { var d = JSON.parse(e.data); type = d.type || d.event || '?'; if (typeof d.data === 'string') text = 'text(' + d.data.length + ')'; }
         catch(_) { type = 'text/raw'; }
       }
       counts[type] = (counts[type] || 0) + 1;

@@ -1,3 +1,12 @@
+## 0.16.1
+
+- **The debug log no longer holds what was said, or any value.** With `debug = true`, the in-app voice bar wrote its
+  messages with the words of the conversation and the values your app and the agent exchange. The log now shows what
+  happened and in which order: a sentence is its length (`text=text(20)`), your app's data is its field names
+  (`result={balance, name}`), and Graine's own words, such as a call's stage or how it travels, stay as they were.
+- Calls, chats and the page guide work as in 0.16.0, and there is nothing to change in your app. Update
+  `inapp-android-rtc` beside `inapp-android`, both to 0.16.1.
+
 ## 0.16.0
 
 - **The page guide works in your app.** Turn on **In your apps** under **Embed & Widgets → Page guide**, and the agent

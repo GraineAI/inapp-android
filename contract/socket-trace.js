@@ -9,7 +9,7 @@
     ws.addEventListener('message', function(e){
       var type = 'binary', text = '';
       if (typeof e.data === 'string') {
-        try { var d = JSON.parse(e.data); type = d.type || d.event || '?'; if (typeof d.data === 'string') text = d.data.slice(0, 90); }
+        try { var d = JSON.parse(e.data); type = d.type || d.event || '?'; if (typeof d.data === 'string') text = 'text(' + d.data.length + ')'; }
         catch(_) { type = 'text/raw'; }
       }
       counts[type] = (counts[type] || 0) + 1;

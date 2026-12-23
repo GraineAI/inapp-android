@@ -25,7 +25,7 @@ maven("https://maven.graine.ai") {
 
 // app/build.gradle.kts
 dependencies {
-    implementation("ai.graine:inapp-android:0.16.0")
+    implementation("ai.graine:inapp-android:0.16.1")
 }
 ```
 
@@ -343,8 +343,8 @@ ring, the call screen or the outcomes.
 
 ```kotlin
 dependencies {
-    implementation("ai.graine:inapp-android:0.16.0")
-    implementation("ai.graine:inapp-android-rtc:0.16.0")   // same version as the SDK
+    implementation("ai.graine:inapp-android:0.16.1")
+    implementation("ai.graine:inapp-android-rtc:0.16.1")   // same version as the SDK
 }
 ```
 
@@ -474,7 +474,7 @@ turns away any other app. To **require a verified app**, add Play Integrity
 ```kotlin
 // app/build.gradle.kts
 dependencies {
-    implementation("ai.graine:inapp-android:0.16.0")
+    implementation("ai.graine:inapp-android:0.16.1")
     implementation("com.google.android.play:integrity:1.4.0")
 }
 ```

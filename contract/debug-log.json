@@ -1,0 +1,41 @@
+{
+  "comment": "What an SDK's debug log shows of a message between the app and Graine: enough to see what happened, never what was said and never a value. Every SDK runs every vector. RULE: fields are written sorted by name, without `type`, as `name=value`, separated by one space. A field named in `shown` shows a number or a boolean as it is and a string when it is one plain word (1-64 of A-Z a-z 0-9 _ . : + -). A field named in `objects` that holds an object shows it as {name=value, ...}, sorted, where only the names listed for it are shown; `sample` shows its numbers and booleans whatever their name. Anything else says only what it is: null, text(N) with N in UTF-16 units, number, boolean, list(N), or an object's sorted field names as {a, b}. `message` is Graine's own sentence, shown up to 200 units, in the types of `ownMessages` only. Text that is no JSON object is text(N). `console`: a line of the voice engine's own console that carries speech keeps everything up to and including its marker, then text(N).",
+  "shown": ["action_id", "active", "code", "connected", "connecting", "continued", "event", "kept", "live", "memory", "mode", "muted", "ok", "online", "purpose", "reason", "requested", "role", "stage", "state", "status", "transport", "version", "widget_id"],
+  "objects": {
+    "action": ["action_id", "name"],
+    "error": ["code", "reason", "status"],
+    "event": ["name"],
+    "sample": ["quality"],
+    "widget": ["component", "kind", "widget_id"]
+  },
+  "ownMessages": ["error", "graine:transport"],
+  "consoleMarkers": ["[YOU interim] ", "[YOU final] ", "[AGENT] ", "[transcript]\n"],
+  "messages": [
+    { "name": "what was said is its length", "raw": "{\"type\":\"graine:caption\",\"role\":\"customer\",\"text\":\"my PAN is ABCDE1234F\",\"live\":true}", "line": "live=true role=customer text=text(20)" },
+    { "name": "a length is counted in UTF-16 units", "raw": "{\"type\":\"graine:caption\",\"role\":\"agent\",\"text\":\"नमस्ते 🙏\",\"live\":false}", "line": "live=false role=agent text=text(9)" },
+    { "name": "an action by its name, its arguments by theirs", "raw": "{\"type\":\"graine:app-action\",\"action\":{\"action_id\":\"a-1\",\"name\":\"open_cart\",\"arguments\":{\"phone\":\"9811111111\",\"amount\":42}}}", "line": "action={action_id=a-1, arguments={amount, phone}, name=open_cart}" },
+    { "name": "an action's result by its field names", "raw": "{\"type\":\"graine:app-action-result\",\"action_id\":\"a-1\",\"ok\":true,\"result\":{\"balance\":5120,\"name\":\"Asha\"}}", "line": "action_id=a-1 ok=true result={balance, name}" },
+    { "name": "an event by its name", "raw": "{\"type\":\"graine:app-event\",\"event\":{\"name\":\"payment_failed\",\"detail\":\"card 4111\",\"data\":{\"amount\":999}}}", "line": "event={data={amount}, detail=text(9), name=payment_failed}" },
+    { "name": "a widget by its component", "raw": "{\"type\":\"graine:widget\",\"widget\":{\"widget_id\":\"w1\",\"component\":\"choice\",\"props\":{\"title\":\"Which plan?\"},\"options\":[\"a\",\"b\"]}}", "line": "widget={component=choice, options=list(2), props={title}, widget_id=w1}" },
+    { "name": "what the user picked", "raw": "{\"type\":\"graine:widget-result\",\"widget_id\":\"w1\",\"data\":{\"choice\":\"Gold\"}}", "line": "data={choice} widget_id=w1" },
+    { "name": "how the call travels, with Graine's own sentence", "raw": "{\"type\":\"graine:transport\",\"transport\":\"ws\",\"requested\":\"webrtc\",\"reason\":\"ice_failed\",\"message\":\"No route to the server.\"}", "line": "message=No route to the server. reason=ice_failed requested=webrtc transport=ws" },
+    { "name": "a message anywhere else is text", "raw": "{\"type\":\"graine:other\",\"message\":\"call me back\"}", "line": "message=text(12)" },
+    { "name": "quality keeps its numbers", "raw": "{\"type\":\"graine:quality\",\"sample\":{\"rttMs\":42,\"quality\":\"good\",\"relay\":true,\"note\":\"hi\"}}", "line": "sample={note=text(2), quality=good, relay=true, rttMs=42}" },
+    { "name": "a shown field that is a sentence is still text", "raw": "{\"type\":\"graine:mic-denied\",\"reason\":\"I said no\"}", "line": "reason=text(9)" },
+    { "name": "nothing but its type", "raw": "{\"type\":\"graine:ready\"}", "line": "" },
+    { "name": "null and an unknown number", "raw": "{\"type\":\"graine:new\",\"otp\":482913,\"reason\":null}", "line": "otp=number reason=null" },
+    { "name": "a chat reply", "raw": "{\"type\":\"text\",\"data\":\"Your order is late\"}", "line": "data=text(18)" },
+    { "name": "earlier turns", "raw": "{\"type\":\"history\",\"turns\":[{\"role\":\"user\",\"text\":\"hi\"}],\"continued\":true}", "line": "continued=true turns=list(1)" },
+    { "name": "a refusal", "raw": "{\"type\":\"error\",\"code\":\"device_limit\",\"message\":\"This account is in use on too many devices.\"}", "line": "code=device_limit message=This account is in use on too many devices." },
+    { "name": "not an object", "raw": "hello there", "line": "text(11)" },
+    { "name": "a list is not an object", "raw": "[1,2]", "line": "text(5)" },
+    { "name": "empty", "raw": "", "line": "text(0)" }
+  ],
+  "console": [
+    { "line": "[Webcall] [YOU final] my PAN is ABCDE1234F", "shown": "[Webcall] [YOU final] text(20)" },
+    { "line": "[Webcall] [YOU interim] my", "shown": "[Webcall] [YOU interim] text(2)" },
+    { "line": "[Webcall] [AGENT] Hello Asha", "shown": "[Webcall] [AGENT] text(10)" },
+    { "line": "[Webcall] [transcript]\nuser: hi", "shown": "[Webcall] [transcript]\ntext(8)" },
+    { "line": "[Webcall] WebSocket connected", "shown": "[Webcall] WebSocket connected" }
+  ]
+}

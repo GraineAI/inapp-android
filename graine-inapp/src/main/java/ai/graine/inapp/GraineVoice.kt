@@ -690,14 +690,14 @@ class GraineVoice internal constructor(private val graine: GraineInApp) {
         if (onMainThread()) wv.evaluateJavascript(js, null) else graine.main.post { webView?.evaluateJavascript(js, null) }
     }
 
-    /** Debug logs name what was sent without dumping a customer's variables, fields or identity into logcat. */
+    /** Debug logs name what was sent without a customer's words, values or identity in logcat ([DebugLine]). */
     private fun redactForLog(m: JSONObject): String = when (m.optString("type")) {
         Protocol.Out.VARIABLES -> "{${m.optJSONObject("variables")?.keys()?.asSequence()?.joinToString() ?: ""}}"
         Protocol.Out.APP_CONTEXT -> "screen=${m.optJSONObject("context")?.optString("screen")}"
         Protocol.Out.IDENTITY -> "identity=${if (m.isNull("value")) "none" else "set"} memory=${m.optBoolean("memory")}"
         Protocol.Out.CLIENT_TOKEN -> "token=${if (m.isNull("token")) "none" else "set"}"
         // The session and the tickets handed to the page (HostAsk.kt): whether they carried anything only.
-        else -> HostAsk.redactForLog(m) ?: m.toString().take(300)
+        else -> HostAsk.redactForLog(m) ?: DebugLine.fields(m)
     }
 
     /**
@@ -1019,20 +1019,20 @@ class GraineVoice internal constructor(private val graine: GraineInApp) {
             // The agent's face: the page says when there is one, and the engine's view moves inside the avatar view.
             val face = json?.let { runCatching { AvatarWire.readHostMessage(JSONObject(it)) }.getOrNull() }
             if (face != null) {
-                if (graine.config.debug) Log.d(GraineInApp.TAG, "← page ${json.take(200)}")
+                if (graine.config.debug) Log.d(GraineInApp.TAG, "← page ${DebugLine.of(json)}")
                 graine.main.post { faceFromPage(face) }
                 return
             }
             // What the page cannot get itself — its Origin is Graine's: the session, and tickets minted as this app.
             val ask = HostAsk.read(json)
             if (ask != null) {
-                if (graine.config.debug) Log.d(GraineInApp.TAG, "← page ${json?.take(200)}")
+                if (graine.config.debug) Log.d(GraineInApp.TAG, "← page ${DebugLine.of(json)}")
                 graine.main.post { answerPage(ask) }
                 return
             }
             val msg = Protocol.parse(json)
             // The levels come five times a second while live: kept out of the debug log, which they would drown.
-            if (graine.config.debug && msg !is PageMessage.Levels) Log.d(GraineInApp.TAG, "← page ${json?.take(600)}")
+            if (graine.config.debug && msg !is PageMessage.Levels) Log.d(GraineInApp.TAG, "← page ${DebugLine.of(json)}")
             if (msg == null) return
             graine.main.post { handle(msg) }
         }
@@ -1042,7 +1042,7 @@ class GraineVoice internal constructor(private val graine: GraineInApp) {
         /** The engine page's console, in logcat — only with debug on; a release build stays quiet. */
         override fun onConsoleMessage(m: ConsoleMessage): Boolean {
             if (!graine.config.debug) return false
-            val line = "page console ${m.messageLevel()}: ${m.message()}"
+            val line = "page console ${m.messageLevel()}: ${DebugLine.console(m.message().orEmpty())}"
             when (m.messageLevel()) {
                 ConsoleMessage.MessageLevel.ERROR -> Log.e(GraineInApp.TAG, line)
                 ConsoleMessage.MessageLevel.WARNING -> Log.w(GraineInApp.TAG, line)

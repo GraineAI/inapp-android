@@ -25,7 +25,7 @@ maven("https://maven.graine.ai") {
 
 // app/build.gradle.kts
 dependencies {
-    implementation("ai.graine:inapp-android:0.16.1")
+    implementation("ai.graine:inapp-android:0.16.2")
 }
 ```
 
@@ -343,8 +343,8 @@ ring, the call screen or the outcomes.
 
 ```kotlin
 dependencies {
-    implementation("ai.graine:inapp-android:0.16.1")
-    implementation("ai.graine:inapp-android-rtc:0.16.1")   // same version as the SDK
+    implementation("ai.graine:inapp-android:0.16.2")
+    implementation("ai.graine:inapp-android-rtc:0.16.2")   // same version as the SDK
 }
 ```
 
@@ -474,7 +474,7 @@ turns away any other app. To **require a verified app**, add Play Integrity
 ```kotlin
 // app/build.gradle.kts
 dependencies {
-    implementation("ai.graine:inapp-android:0.16.1")
+    implementation("ai.graine:inapp-android:0.16.2")
     implementation("com.google.android.play:integrity:1.4.0")
 }
 ```
@@ -649,7 +649,7 @@ conversation and `turn.channel` (`CHAT`, `VOICE`) where it was said;
 header offers it while an earlier conversation is on screen); what the agent
 remembers about the user stays. `forgetMemory` clears the chat on screen too.
 When the chat connects again and the conversation cannot be continued, the new
-one starts under the earlier lines after a "Disconnected · new conversation"
+one starts under the earlier lines after a "New conversation"
 line — never a second welcome stacked under the first.
 Anonymous users, and those with memory off, start fresh every time; each agent
 in your app keeps its own conversation.

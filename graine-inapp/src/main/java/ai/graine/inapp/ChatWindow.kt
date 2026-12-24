@@ -44,7 +44,7 @@ internal data class ChatExtras(
     val canAttach: Boolean = false,
     /** Graine ended the conversation itself ([GraineChat.disconnected]): the header says "Disconnected". */
     val disconnected: Boolean = false,
-    /** The turns a "Disconnected · new conversation" row goes before ([GraineChat.marks]). */
+    /** The turns a "New conversation" row goes before ([GraineChat.marks]). */
     val marks: Set<String> = emptySet(),
 ) {
     companion object {

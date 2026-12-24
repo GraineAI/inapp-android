@@ -1,3 +1,11 @@
+## 0.16.2
+
+- **A new chat under earlier messages is marked "New conversation".** When the conversation on screen can't go on and the
+  agent starts a new one, a quiet line shows where it begins. The line used to say "Disconnected · new conversation",
+  though the chat was connected. A screen reader says "A new conversation started." There is nothing to change in your
+  app: a chat you draw with `ChatRows.build` shows the new words too.
+- Nothing else changes. Update `inapp-android-rtc` beside `inapp-android`, both to 0.16.2.
+
 ## 0.16.1
 
 - **The debug log no longer holds what was said, or any value.** With `debug = true`, the in-app voice bar wrote its

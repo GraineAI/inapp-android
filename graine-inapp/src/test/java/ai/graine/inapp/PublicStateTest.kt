@@ -159,7 +159,7 @@ class PublicStateTest {
         val rows = ChatRows.build(lines, g.chat.newConversationBefore)
         val at = rows.indexOfFirst { it is ChatRows.Row.NewConversation }
         assertEquals(lines.last().id, (rows[at + 1] as ChatRows.Row.Turn).turn.id)
-        assertEquals("Disconnected · new conversation", (rows[at] as ChatRows.Row.NewConversation).label)
+        assertEquals("New conversation", (rows[at] as ChatRows.Row.NewConversation).label)
         g.chat.clear()
         assertTrue("clear takes it away with the lines", g.chat.newConversationBefore.isEmpty())
     }

@@ -819,7 +819,7 @@ internal class ChatTranscript(private val cap: Int = MAX_LINES) {
     val lines: List<GraineChatTurn> get() = list.filter { it.text.isNotEmpty() || it.component != null }
 
     /**
-     * The ids of the turns a "Disconnected · new conversation" row is drawn
+     * The ids of the turns a "New conversation" row is drawn
      * before: where the server began a new conversation under earlier lines.
      * The window's own rows — never turns, never in [lines].
      */

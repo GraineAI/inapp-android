@@ -29,7 +29,7 @@ object GraineChatPreview {
     const val RECONNECTING = "reconnecting"
     /** Offline: a message waiting to be sent, one that could not be, and the banner that says so. */
     const val OFFLINE = "offline"
-    /** Yesterday's conversation, then today's welcome after "Disconnected · new conversation": the server could not continue it. */
+    /** Yesterday's conversation, then today's welcome after "New conversation": the server could not continue it. */
     const val NEW_CONVERSATION = "fresh"
     /** Graine ended the conversation itself: the lines stay and the header says "Disconnected". */
     const val DISCONNECTED = "disconnected"

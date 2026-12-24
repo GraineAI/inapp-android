@@ -106,13 +106,13 @@ class GraineChat internal constructor(
 
     /**
      * Where the server began a new conversation under earlier lines: the ids of
-     * the turns the chat window draws "Disconnected · new conversation" before.
+     * the turns the chat window draws "New conversation" before.
      * The window's own rows, never turns: [messages] does not change for them.
      */
     internal val marks: Set<String> get() = transcript.marks
 
     /**
-     * The ids of the turns a "Disconnected · new conversation" row goes before
+     * The ids of the turns a "New conversation" row goes before
      * — where the server began a new conversation under earlier lines — oldest
      * first; empty when there are none. For a chat of your own:
      * [ChatRows.build] places the rows from it. Never turns: [messages] does

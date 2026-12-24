@@ -351,13 +351,15 @@ colour in it is already checked against what it sits on.
   first turn after the last marker that was not settled at that open (what went
   out once the connection opened belongs to the new conversation). A history that restores
   at least one turn takes away every marker before a turn it replaced. The
-  marker: a centred row, "Disconnected · new conversation", drawn like a day
+  marker: a centred row, "New conversation", drawn like a day
   separator (caption size, the body family at `weights.strong`, `textMuted`, no
   background, spaced like it), after any day separator of the
-  turn it precedes; screen readers read "Disconnected. A new conversation
-  started." It is the window's own row: not a turn, never sent, and New
-  conversation or clear takes it away with the lines. Pinned by
-  sdk/contract/history.json → `fresh`.
+  turn it precedes; screen readers read "A new conversation started." It never
+  says "Disconnected": the chat is connected by then, and the header is where a
+  chat says that it is not (up to 0.16.1 the row read "Disconnected · new
+  conversation"). It is the window's own row: not a turn, never sent, and New
+  conversation or clear takes it away with the lines. Its places are pinned by
+  sdk/contract/history.json → `fresh`, its words by every SDK's own tests.
 - **Empty chat** — before any message (a conversation that continues opens on
   its history instead), centred in the thread: the avatar at 48
   (the same rule as the header's; nothing for `none`), 12 below it the title

@@ -200,8 +200,8 @@ class HistoryTest {
             }
         })
         val row = rows[3] as ChatRows.Row.NewConversation
-        assertEquals("Disconnected · new conversation", row.label)
-        assertEquals("Disconnected. A new conversation started.", row.spoken)
+        assertEquals("New conversation", row.label)
+        assertEquals("A new conversation started.", row.spoken)
         assertEquals("no markers: the rows as before", ChatRows.build(turns, now, utc), ChatRows.build(turns, emptyList(), now, utc))
         assertTrue("nothing earlier to set apart", ChatRows.build(turns, listOf("a"), now, utc).none { it is ChatRows.Row.NewConversation })
         val call = listOf(turn("v1", "2026-10-21T08:00:00Z", voice = true), turn("v2", "2026-10-21T08:00:05Z", voice = true))

@@ -97,8 +97,8 @@ internal object ChatLook {
     /** Graine ended the conversation itself (idle, or its time limit): the header's status line until it connects again. */
     const val DISCONNECTED = "Disconnected"
     /** The row where a new conversation began under earlier lines, and what a screen reader says for it. */
-    const val FRESH = "Disconnected · new conversation"
-    const val FRESH_SPOKEN = "Disconnected. A new conversation started."
+    const val FRESH = "New conversation"
+    const val FRESH_SPOKEN = "A new conversation started."
     const val SCROLL_TO_LATEST = "Scroll to the latest message"
     const val COPIED = "Copied"
     const val COPY = "Copy"
@@ -200,7 +200,7 @@ internal object ChatLook {
     }
 
     /**
-     * Where "Disconnected · new conversation" rows go among [rows] (built from
+     * Where "New conversation" rows go among [rows] (built from
      * the [turns] that draw a bubble) — contract/DESIGN.md → A new
      * conversation under earlier lines: before the bubble of each [marked]
      * turn, so after any day line of its own; for a marked turn that draws no

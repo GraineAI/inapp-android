@@ -74,7 +74,7 @@ internal sealed class ThreadItem {
     }
     data class Starters(val starters: List<String>, val list: Boolean, override val top: Int) : ThreadItem() { override val key get() = "starters" }
     data class Day(val row: ChatRows.Row.Day, override val top: Int) : ThreadItem() { override val key get() = "day-" + row.date }
-    /** "Disconnected · new conversation", before the turn [before] (its id, or "end" when no bubble follows yet). */
+    /** "New conversation", before the turn [before] (its id, or "end" when no bubble follows yet). */
     data class Fresh(val before: String, override val top: Int) : ThreadItem() { override val key get() = "fresh-$before" }
     data class Voice(val row: ChatRows.Row.Voice, override val top: Int) : ThreadItem() { override val key get() = row.id }
     /**

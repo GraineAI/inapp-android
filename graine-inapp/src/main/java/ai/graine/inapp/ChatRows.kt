@@ -95,9 +95,9 @@ object ChatRows {
          * turn's id). Never a turn, and never sent.
          */
         data class NewConversation(val before: String) : Row() {
-            /** What it says: "Disconnected · new conversation". */
+            /** What it says: "New conversation". */
             val label: String get() = NEW_CONVERSATION
-            /** What a screen reader says for it: "Disconnected. A new conversation started." */
+            /** What a screen reader says for it: "A new conversation started." */
             val spoken: String get() = NEW_CONVERSATION_SPOKEN
         }
     }
@@ -106,8 +106,8 @@ object ChatRows {
     const val YESTERDAY = "yesterday"
     const val DATE = "date"
     /** The row where a new conversation began under earlier lines, and what a screen reader says for it. */
-    const val NEW_CONVERSATION = "Disconnected · new conversation"
-    const val NEW_CONVERSATION_SPOKEN = "Disconnected. A new conversation started."
+    const val NEW_CONVERSATION = "New conversation"
+    const val NEW_CONVERSATION_SPOKEN = "A new conversation started."
 
     /** The rows for [turns] (oldest first), on the device's days in [zone]. */
     @JvmStatic @JvmOverloads

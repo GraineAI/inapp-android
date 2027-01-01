@@ -161,6 +161,46 @@ internal object Fonts {
 }
 
 /**
+ * THE FILES, SHARED BY EVERY AGENT IN THE APP. Each agent has a [FontStore] and
+ * a thread of its own, and they all keep their faces in one directory: two
+ * agents drawn in the same typeface want the same file at the same moment.
+ *
+ * So one file is fetched by one agent at a time, and the next finds it on disk;
+ * and it is written under a name no other writer has. Android reads a typeface
+ * straight from its file (mapped memory), so a file that another writer empties
+ * while it is being read ends the whole app, and no catch can stop that.
+ */
+internal object FontFiles {
+    /** One lock per file: agents that want different faces never wait for each other. */
+    private val locks = java.util.concurrent.ConcurrentHashMap<String, Any>()
+
+    /** The file `name` in `dir`: from disk when it is there and is a font; from `fetch` otherwise, whole before it has its name. */
+    fun obtain(dir: File, name: String, fetch: () -> ByteArray?): File? {
+        val file = File(dir, name)
+        val lock = Any().let { locks.putIfAbsent(file.absolutePath, it) ?: it }
+        synchronized(lock) {
+            dir.mkdirs()
+            if (file.length() > 0) {
+                val head = ByteArray(4).also { b -> file.inputStream().use { it.read(b) } }
+                if (Fonts.looksLikeFont(head)) return file
+                file.delete()
+            }
+            val bytes = fetch() ?: return null
+            if (!Fonts.looksLikeFont(bytes)) return null
+            // Written to the side and renamed: a process killed mid-write leaves no half font under the real name. The
+            // side file's name is this write's alone, because the lock does not reach an app's second process.
+            val part = File.createTempFile(name, ".part", dir)
+            try {
+                part.writeBytes(bytes)
+                return if (part.renameTo(file)) file else null
+            } finally {
+                part.delete()
+            }
+        }
+    }
+}
+
+/**
  * THE PHONE'S HALF: each face fetched once, kept on disk by its URL, registered
  * with Typeface.createFromFile, and announced so every SDK view redraws in it.
  *
@@ -209,23 +249,9 @@ internal class FontStore(
     fun face(family: String?, weight: Int): Typeface? =
         Fonts.faceToDraw(family, weight, designFaces)?.let { loaded[Fonts.faceKey(it.family, it.weight)] }
 
-    /** From disk when it is there and is a font; from Graine otherwise, written whole before it is used. */
-    private fun obtain(f: FontFace): Typeface? {
-        dir.mkdirs()
-        val file = File(dir, Fonts.cacheName(f.url))
-        if (file.length() > 0) {
-            val head = ByteArray(4).also { b -> file.inputStream().use { it.read(b) } }
-            if (Fonts.looksLikeFont(head)) return Typeface.createFromFile(file)
-            file.delete()
-        }
-        val bytes = ImageLoader.httpGet(f.url, MAX_FONT_BYTES) ?: return null
-        if (!Fonts.looksLikeFont(bytes)) return null
-        // Written to the side and renamed: a process killed mid-write leaves no half font under the real name.
-        val part = File(dir, file.name + ".part")
-        part.writeBytes(bytes)
-        if (!part.renameTo(file)) { part.delete(); return null }
-        return Typeface.createFromFile(file)
-    }
+    private fun obtain(f: FontFace): Typeface? =
+        FontFiles.obtain(dir, Fonts.cacheName(f.url)) { ImageLoader.httpGet(f.url, MAX_FONT_BYTES) }
+            ?.let { Typeface.createFromFile(it) }
 
     private companion object {
         /** The largest curated face is well under a megabyte; anything near this is not a font. */

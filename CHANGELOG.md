@@ -1,3 +1,10 @@
+## 0.16.3
+
+- **An app with two agents no longer closes by itself on a first launch.** When two agents used the same typeface and
+  both loaded it for the first time at the same moment, Android could close the app. It was rare. One agent now loads the
+  typeface and the other uses the same file, so both also show it straight away. There is nothing to change in your app.
+- Nothing else changes. Update `inapp-android-rtc` beside `inapp-android`, both to 0.16.3.
+
 ## 0.16.2
 
 - **A new chat under earlier messages is marked "New conversation".** When the conversation on screen can't go on and the

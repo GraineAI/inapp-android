@@ -10,7 +10,9 @@ import org.json.JSONObject
  * clock and the app's hooks are handed in, so the rules are proven on the JVM
  * with fakes (GuideEngineTest): a refusal moves nothing, the veto answers
  * within two seconds or refuses, the person's own touch stops an act before it
- * happens, and several steps keep to their time.
+ * happens, and several steps keep to their time. After a tap or an opened
+ * screen the screen is read back, and it goes to the agent before the answer:
+ * the agent hears what the tap did, not only that it tapped.
  */
 
 /** How showing or doing something ended: done, stopped by the person's own touch, or its element left the screen. */
@@ -39,12 +41,12 @@ internal interface GuideBuddy {
     fun press(piece: GuidePiece, then: (GuideOutcome) -> Unit)
     /** Types into [piece] a tick at a time: [each] is handed what the field holds after each tick. */
     fun type(piece: GuidePiece, steps: List<String>, each: (String) -> Unit, then: (GuideOutcome) -> Unit)
-    /** A ring around [piece], once it is in view, with a few words of the guide's own beside it ("" for none); ends as the ring starts. */
-    fun highlight(piece: GuidePiece, note: String, then: (GuideOutcome) -> Unit)
+    /** A ring around [piece], once it is in view, with a few words of the guide's own beside it ("" for none), for as long as [shows] says; ends as the ring starts. */
+    fun highlight(piece: GuidePiece, note: String, shows: GuideShows, then: (GuideOutcome) -> Unit)
     /** [piece] brought into view by its scroll view; ends once it is still. */
     fun bringIntoView(piece: GuidePiece, then: (GuideOutcome) -> Unit)
-    /** After what it showed: it stays a moment, then fades. */
-    fun rest()
+    /** After what it showed: it stays as long as [shows] says, then fades. */
+    fun rest(shows: GuideShows)
     /** Nothing it was about to show or do happens, and none of its calls ends: what says so goes at once. */
     fun cancel()
 }
@@ -66,8 +68,16 @@ internal interface GuideHost {
     fun lastId(): Int
     /** The screen, in the frames' dp. */
     fun screen(): GuideRect
-    /** The screen the app reported (setScreen), for the veto. */
-    fun screenName(): String?
+    /** The screen the app reported (setScreen); null before it reports one. */
+    fun screenNow(): AppScreenName?
+    /** What the agent would see of the screen now — what the app reported of it, and the marks on it — as text. */
+    fun sees(): String
+    /** Another of the app's screens is on its way in. */
+    fun arriving(): Boolean
+    /** The screen goes to the agent now, when it hasn't been sent it as it is. */
+    fun sendScreen()
+    /** The conversation is typed, not a call: no voice goes with what the guide shows. */
+    fun typed(): Boolean
     /** How far down the screen's main list is scrolled (0–100), when there is one. */
     fun scrolled(): Double?
     fun reducedMotion(): Boolean
@@ -87,7 +97,11 @@ internal interface GuideHost {
 }
 
 internal class GuideEngine(private val host: GuideHost) {
-    private class Request(val name: String, val args: JSONObject, val answer: (AppAnswer) -> Unit)
+    /** One action asked for: the app's screen as it found it, and when it came. */
+    private class Request(val name: String, val args: JSONObject, val was: AppScreenName?, val at: Long, val answer: (AppAnswer) -> Unit) {
+        /** What came of it, while the screen is read back. */
+        var done: AppAnswer? = null
+    }
 
     private val queue = ArrayDeque<Request>()
     private var current: Request? = null
@@ -103,7 +117,7 @@ internal class GuideEngine(private val host: GuideHost) {
 
     /** One of the guide's actions, from the agent: always answered, one at a time, in order. Main thread. */
     fun run(name: String, args: JSONObject, answer: (AppAnswer) -> Unit) {
-        queue.addLast(Request(name, args, answer))
+        queue.addLast(Request(name, args, host.screenNow(), host.now(), answer))
         if (current == null) next()
     }
 
@@ -120,7 +134,11 @@ internal class GuideEngine(private val host: GuideHost) {
         p(GuideOutcome.TAKEN)
     }
 
-    /** The guide went off: what is under way stops, and it and everything waiting are answered that the guide is off. */
+    /**
+     * The guide went off: what is under way stops, and it and everything
+     * waiting are answered that the guide is off — but for what was done
+     * already, and only its screen still looked at: that is what it did.
+     */
     fun stop() {
         generation++
         val now = current
@@ -129,7 +147,7 @@ internal class GuideEngine(private val host: GuideHost) {
         val waiting = queue.toList()
         queue.clear()
         host.buddy.cancel()
-        now?.let { r -> runCatching { r.answer(AppGuide.offAnswer()) } }
+        now?.let { r -> runCatching { r.answer(r.done?.let { AppGuide.withScreen(it, r.was, host.screenNow()) } ?: AppGuide.offAnswer()) } }
         waiting.forEach { r -> runCatching { r.answer(AppGuide.offAnswer()) } }
     }
 
@@ -142,11 +160,32 @@ internal class GuideEngine(private val host: GuideHost) {
         act(r.name, r.args, { gen == generation }) { a ->
             if (once || gen != generation) return@act
             once = true
-            current = null
-            host.acted()
-            r.answer(a)
-            next()
+            r.done = a
+            readBack(r, a, { gen == generation }) {
+                // The screen first: what the agent reads next is what this left.
+                host.sendScreen()
+                current = null
+                host.acted()
+                r.answer(AppGuide.withScreen(a, r.was, host.screenNow()))
+                next()
+            }
         }
+    }
+
+    /**
+     * After a tap, or a screen the router opened, the screen is read back as a
+     * field is after typing: looked at until it is at rest, [then] at once.
+     */
+    private fun readBack(r: Request, a: AppAnswer, alive: () -> Boolean, then: () -> Unit) {
+        val from = host.now()
+        val most = if (AppGuide.readsScreenBack(r.name, a)) AppGuide.screenLookMs(from - r.at) else 0L
+        if (most <= 0) return then()
+        val rest = ScreenRest(most)
+        fun look() {
+            if (!alive()) return
+            if (rest.look(host.now() - from, host.sees(), host.arriving())) then() else host.schedule(AppGuide.SCREEN_LOOK_MS) { look() }
+        }
+        look()
     }
 
     private fun act(name: String, args: JSONObject, alive: () -> Boolean, then: (AppAnswer) -> Unit) {
@@ -166,7 +205,7 @@ internal class GuideEngine(private val host: GuideHost) {
     private fun action(name: String, ref: String?, target: String?, args: JSONObject): GraineGuideAction {
         @Suppress("UNCHECKED_CAST")
         val arguments = (Js.plain(args) as? Map<String, Any?>) ?: emptyMap()
-        return GraineGuideAction(name, ref, target, host.screenName(), arguments)
+        return GraineGuideAction(name, ref, target, host.screenNow()?.screen, arguments)
     }
 
     /** The app's veto: only `true` lets it go; `false`, a throw, or no answer within two seconds refuses it. */
@@ -324,8 +363,8 @@ internal class GuideEngine(private val host: GuideHost) {
     ) {
         val b = host.buddy
         val since = touches
-        /** Answered, and what was shown rests a moment. */
-        fun shown(a: AppAnswer) { b.rest(); then(a) }
+        /** Answered, and what was shown rests a moment — or stays to be read beside a typed answer. */
+        fun shown(a: AppAnswer) { b.rest(AppGuide.showsFor(name, "", host.typed())); then(a) }
         /** The element as it is now, while it is still on the screen and shown. */
         fun fresh(): AppTarget? = piece.target()?.takeIf { it.shown }
         /** After a move of an act: a touch stops it, a gone element is said, else it goes on. */
@@ -340,7 +379,7 @@ internal class GuideEngine(private val host: GuideHost) {
             // Nothing is done to the element: the person's touch meanwhile changes nothing.
             "page_highlight" -> {
                 val note = AppGuide.noteText(args.opt("note"))
-                b.highlight(piece, note) { o ->
+                b.highlight(piece, note, AppGuide.showsFor(name, note, host.typed())) { o ->
                     if (alive()) then(if (o == GuideOutcome.GONE) AppGuide.leftAnswer(t, ref) else AppGuide.highlightedAnswer(fresh() ?: t, ref, note))
                 }
             }
@@ -548,12 +587,22 @@ internal object GuideAside {
     /** How long the conversation stays connected after the guide's last action, past its usual close delay. */
     const val HOLD_MS = 30_000L
 
+    /** As long as a chat takes to fold away. */
+    const val FOLDS_MS = 600L
+
+    /** The bar comes down with the chat's keyboard within this: a sheet and a full screen go first. */
+    const val COMES_DOWN_MS = 1_500L
+
+    /** A phone, for this: a window narrower than 640, as on the website (§7.1). */
+    fun onPhone(widthDp: Float): Boolean = widthDp < 640f
+
     /**
      * Before [action] shows the person something (it was allowed, and the
      * veto said yes). [keptOpen]: the person brought the bar's chat back
-     * during this answer; [barCovers]: a bar's chat covers the screen (a
-     * phone's sheet, or the full screen it opened); [appChat]: a chat the app
-     * shows itself is up, its hook is set and not yet called for this answer.
+     * during this answer; [barCovers]: a bar's chat covers the app (the full
+     * screen it opened, or on a phone its sheet or its window); [appChat]: a
+     * chat the app shows itself is up, its hook is set and not yet called for
+     * this answer.
      */
     fun decide(action: String, keptOpen: Boolean, barCovers: Boolean, appChat: Boolean): Way = when {
         action == "page_read" -> Way.NONE

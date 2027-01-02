@@ -305,6 +305,8 @@ class GraineInApp private constructor(
         schedule = { delayMs, task -> val r = Runnable { task() }; main.postDelayed(r, delayMs); ({ main.removeCallbacks(r) }) },
         flush = { flushContext() },
     )
+    /** Something the frame carries changed, and none has gone out since. */
+    @Volatile private var contextDirty = false
     @Volatile var session: SessionConfig? = null
         private set
 
@@ -1490,12 +1492,25 @@ class GraineInApp private constructor(
      * nor stalled.
      */
     private fun scheduleContext() {
-        main.post { contextThrottle.changed() }
+        contextDirty = true
+        // Sent meanwhile ([sendScreenNow]): nothing left to carry.
+        main.post { if (contextDirty) contextThrottle.changed() }
+    }
+
+    /**
+     * The agent is about to hear what the page guide did: a screen it hasn't
+     * been sent as it is now — [pageChanged], or a change still waiting — goes
+     * before that, whatever the pace (page-guide/1 §10.3). Main thread.
+     */
+    internal fun sendScreenNow(pageChanged: Boolean) {
+        if (pageChanged || contextDirty) contextThrottle.now()
     }
 
     /** Build the frame and hand it to every live transport. False when there is nothing to say. Main thread. */
     private fun flushContext(): Boolean {
-        val frame = currentContextFrame() ?: return false
+        // Before it is built: what changes while it is, goes with the next one.
+        contextDirty = false
+        val frame = currentContextFrame() ?: run { contextDirty = true; return false }
         contextWatchers.forEach { runCatching { it(frame) } }
         return true
     }

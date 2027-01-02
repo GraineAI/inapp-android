@@ -1112,6 +1112,29 @@ object KeyboardLift {
     }
 }
 
+/**
+ * HOW FAR THE APP'S OWN LAYOUT HAS ALREADY RAISED THE BAR. Many apps move their whole screen above the keyboard
+ * themselves (`imePadding()` in Compose, a root padded by the keyboard's height): the bar on it has risen with the
+ * screen, and lifting it once more hangs it in the middle. Measured, as the window is: how much higher the place the
+ * layout gives the bar is than it was with no keyboard. All in px, in the window.
+ */
+internal class PlaceRise {
+    private var rest: Int? = null
+
+    /** No keyboard: this is where it belongs. */
+    fun rests(placeBottom: Int) { rest = placeBottom }
+
+    /** [keyboard]: how much the keyboard takes above the navigation bar; [keyboardTop]: its upper edge. */
+    fun by(placeBottom: Int, keyboard: Int, keyboardTop: Int): Int {
+        // First seen with the keyboard up: if it stands clear of it, the app has made the room.
+        val from = rest ?: (if (placeBottom <= keyboardTop) placeBottom + keyboard else placeBottom).also { rest = it }
+        // A pixel either way is a rounding of its translation, not a move.
+        return if (from - placeBottom > 1) from - placeBottom else 0
+    }
+
+    fun forget() { rest = null }
+}
+
 // ── friction: noticing a customer is stuck before they say so ──────────────
 
 /**

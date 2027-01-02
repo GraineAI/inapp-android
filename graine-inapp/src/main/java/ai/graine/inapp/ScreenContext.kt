@@ -27,7 +27,10 @@ import java.util.WeakHashMap
  *  - changes inside the window are remembered, and ONE frame carrying the
  *    latest goes out when it closes (which opens the next window);
  *  - [changedTrailing] — a tap, which is context and not news — never goes
- *    out at once: one frame at the end of the window.
+ *    out at once: one frame at the end of the window;
+ *  - [now] — what the agent reads next must find this change (the page
+ *    guide's answer, page-guide/1 §10.3) — goes out whatever the window, and
+ *    opens the next one.
  *
  * It replaces a debounce that restarted on every change: the first frame was
  * always 400 ms late, and a screen updating faster than every 400 ms (a
@@ -55,6 +58,12 @@ internal class ContextThrottle(
         pending = true
         if (window != null) return
         open()
+    }
+
+    /** The latest at once, and the next window. */
+    fun now() {
+        cancel()
+        if (flush()) open()
     }
 
     fun cancel() {

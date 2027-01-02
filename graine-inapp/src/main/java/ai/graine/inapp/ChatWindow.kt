@@ -15,6 +15,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.AbsListView
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -249,9 +250,9 @@ internal class ChatWindowView(
 
     init {
         orientation = VERTICAL
-        chevron.setOnClickListener { onCollapse?.invoke() }
-        barChevron.setOnClickListener { onCollapse?.invoke() }
-        leadChevron.setOnClickListener { onCollapse?.invoke() }
+        chevron.setOnClickListener { collapse() }
+        barChevron.setOnClickListener { collapse() }
+        leadChevron.setOnClickListener { collapse() }
         compose.setOnClickListener { onNewConversation?.invoke() }
         barCompose.setOnClickListener { onNewConversation?.invoke() }
         callButton.setOnClickListener { onCall?.invoke() }
@@ -1040,7 +1041,49 @@ internal class ChatWindowView(
 
     override fun onDetachedFromWindow() {
         if (revealPosted) { Choreographer.getInstance().removeFrameCallback(revealFrame); revealPosted = false }
+        closeKeyboard()
+        hadFocus = false
         super.onDetachedFromWindow()
+    }
+
+    // ── the keyboard ──────────────────────────────────────────────────────
+
+    /** The focus was in this chat since it came on screen: in its field, or in a component an app draws in it. */
+    private var hadFocus = false
+
+    override fun requestChildFocus(child: View?, focused: View?) {
+        super.requestChildFocus(child, focused)
+        hadFocus = true
+    }
+
+    /** The chat was hidden while it was typed in: now, before Android hands the focus, and the keyboard with it, to a field of the app's. */
+    override fun clearChildFocus(child: View?) {
+        super.clearChildFocus(child)
+        if (isAttachedToWindow && !isShown) closeKeyboard()
+    }
+
+    /** Hidden by the app, or folded into the bar. The window itself leaving (the app in the background) is not the chat leaving. */
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        if (isAttachedToWindow && changedView !== rootView && !isShown) closeKeyboard()
+    }
+
+    /** The close control: the keyboard goes with the tap, whatever the app then does about the chat. */
+    private fun collapse() {
+        closeKeyboard()
+        onCollapse?.invoke()
+    }
+
+    /**
+     * The chat is leaving the screen, and its keyboard leaves with it. Android
+     * puts a keyboard away only when nothing takes the focus after the field,
+     * and a Compose screen always takes it: the keyboard stayed up over half of
+     * the app, with nothing to type in.
+     */
+    private fun closeKeyboard() {
+        val input = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager ?: return
+        val goes = keyboardGoes(hadFocus, hasFocus()) { rootView.findFocus()?.let { input.isActive(it) && input.isAcceptingText } == true }
+        if (goes) input.hideSoftInputFromWindow(windowToken, 0)
     }
 
     /** Right to left now (or no longer): the speaker's sides, tails, the header's gradient and the send icon mirror. */
@@ -1080,6 +1123,14 @@ internal class ChatWindowView(
     }
 
     companion object {
+        /**
+         * Whether the keyboard goes when the chat leaves the screen: one that was
+         * this chat's, unless another field is being typed in by now — an app's
+         * own, beside the chat or on the screen that took its place.
+         */
+        fun keyboardGoes(hadFocus: Boolean, hasFocus: Boolean, otherTypes: () -> Boolean): Boolean =
+            hadFocus && (hasFocus || !otherTypes())
+
         /** What the status says when nothing could connect, and a tap retries. */
         const val FAILED_TEXT = "Couldn’t connect · tap to retry"
         /** Under a message the chat could not deliver; a tap retries. */

@@ -18,6 +18,7 @@
    "restMs": 1600,
    "fadeMs": 220,
    "highlightMs": 2400,
+   "stayMs": 30000,
    "noteWide": 260,
    "noteGap": 14,
    "noteReadMs": 1400,
@@ -1254,6 +1255,152 @@
      "y": 365
     }
    }
+  ],
+  "shows": [
+   {
+    "name": "page_point",
+    "note": "",
+    "typed": false,
+    "out": {
+     "ms": 1600,
+     "stayMs": 0
+    }
+   },
+   {
+    "name": "page_point",
+    "note": "",
+    "typed": true,
+    "out": {
+     "ms": 1600,
+     "stayMs": 30000
+    }
+   },
+   {
+    "name": "page_highlight",
+    "note": "",
+    "typed": false,
+    "out": {
+     "ms": 2400,
+     "stayMs": 0
+    }
+   },
+   {
+    "name": "page_highlight",
+    "note": "",
+    "typed": true,
+    "out": {
+     "ms": 2400,
+     "stayMs": 30000
+    }
+   },
+   {
+    "name": "page_scroll",
+    "note": "",
+    "typed": false,
+    "out": {
+     "ms": 1600,
+     "stayMs": 0
+    }
+   },
+   {
+    "name": "page_scroll",
+    "note": "",
+    "typed": true,
+    "out": {
+     "ms": 1600,
+     "stayMs": 0
+    }
+   },
+   {
+    "name": "page_read",
+    "note": "",
+    "typed": false,
+    "out": {
+     "ms": 1600,
+     "stayMs": 0
+    }
+   },
+   {
+    "name": "page_read",
+    "note": "",
+    "typed": true,
+    "out": {
+     "ms": 1600,
+     "stayMs": 0
+    }
+   },
+   {
+    "name": "page_click",
+    "note": "",
+    "typed": false,
+    "out": {
+     "ms": 1600,
+     "stayMs": 0
+    }
+   },
+   {
+    "name": "page_click",
+    "note": "",
+    "typed": true,
+    "out": {
+     "ms": 1600,
+     "stayMs": 0
+    }
+   },
+   {
+    "name": "page_fill",
+    "note": "",
+    "typed": false,
+    "out": {
+     "ms": 1600,
+     "stayMs": 0
+    }
+   },
+   {
+    "name": "page_fill",
+    "note": "",
+    "typed": true,
+    "out": {
+     "ms": 1600,
+     "stayMs": 0
+    }
+   },
+   {
+    "name": "page_select",
+    "note": "",
+    "typed": false,
+    "out": {
+     "ms": 1600,
+     "stayMs": 0
+    }
+   },
+   {
+    "name": "page_select",
+    "note": "",
+    "typed": true,
+    "out": {
+     "ms": 1600,
+     "stayMs": 0
+    }
+   },
+   {
+    "name": "page_highlight",
+    "note": "Takes you to payment",
+    "typed": false,
+    "out": {
+     "ms": 2600,
+     "stayMs": 0
+    }
+   },
+   {
+    "name": "page_highlight",
+    "note": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+    "typed": true,
+    "out": {
+     "ms": 6200,
+     "stayMs": 30000
+    }
+   }
   ]
  },
  "pointer": {
@@ -2179,6 +2326,203 @@
    {
     "in": "",
     "out": null
+   }
+  ],
+  "folded": [
+   {
+    "name": "nothing said",
+    "turns": [],
+    "out": null
+   },
+   {
+    "name": "the person's question, not answered yet",
+    "turns": [
+     {
+      "role": "customer",
+      "text": "Where do I add money?"
+     }
+    ],
+    "out": null
+   },
+   {
+    "name": "the answer since",
+    "turns": [
+     {
+      "role": "customer",
+      "text": "Where do I add money?"
+     },
+     {
+      "role": "agent",
+      "text": "That's your wallet. Tap it, then Add money."
+     }
+    ],
+    "out": {
+     "text": "That's your wallet. Tap it, then Add money.",
+     "live": false
+    }
+   },
+   {
+    "name": "its latest words, after the ones before it pointed",
+    "turns": [
+     {
+      "role": "customer",
+      "text": "Where do I add money?"
+     },
+     {
+      "role": "agent",
+      "text": "Let me show you."
+     },
+     {
+      "role": "agent",
+      "text": "It's at the top: **Wallet**."
+     }
+    ],
+    "out": {
+     "text": "It's at the top: Wallet.",
+     "live": false
+    }
+   },
+   {
+    "name": "nothing in the latest: the ones before",
+    "turns": [
+     {
+      "role": "customer",
+      "text": "Hi"
+     },
+     {
+      "role": "agent",
+      "text": "Let me show you."
+     },
+     {
+      "role": "agent",
+      "text": "  "
+     }
+    ],
+    "out": {
+     "text": "Let me show you.",
+     "live": false
+    }
+   },
+   {
+    "name": "still arriving: no half a mark",
+    "turns": [
+     {
+      "role": "customer",
+      "text": "Hi"
+     },
+     {
+      "role": "agent",
+      "text": "Tap **Add mon",
+      "live": true
+     }
+    ],
+    "out": {
+     "text": "Tap Add mon",
+     "live": true
+    }
+   },
+   {
+    "name": "still arriving, nothing of it yet",
+    "turns": [
+     {
+      "role": "customer",
+      "text": "Hi"
+     },
+     {
+      "role": "agent",
+      "text": "",
+      "live": true
+     }
+    ],
+    "out": null
+   },
+   {
+    "name": "a list and a link, on one line",
+    "turns": [
+     {
+      "role": "customer",
+      "text": "How?"
+     },
+     {
+      "role": "agent",
+      "text": "Two ways:\n\n1. *Tap* the wallet\n2. Open [Payments](https://example.com/pay)\n- or ask `Ava`"
+     }
+    ],
+    "out": {
+     "text": "Two ways: 1. Tap the wallet 2. Open Payments • or ask Ava",
+     "live": false
+    }
+   },
+   {
+    "name": "an answer of before: the person has asked since",
+    "turns": [
+     {
+      "role": "agent",
+      "text": "Hello!"
+     },
+     {
+      "role": "customer",
+      "text": "Where is it?"
+     }
+    ],
+    "out": null
+   },
+   {
+    "name": "the agent's first words, before the person's",
+    "turns": [
+     {
+      "role": "agent",
+      "text": "Hello! Can I help?"
+     }
+    ],
+    "out": {
+     "text": "Hello! Can I help?",
+     "live": false
+    }
+   },
+   {
+    "name": "of an earlier conversation",
+    "turns": [
+     {
+      "role": "customer",
+      "text": "Hi",
+      "restored": true
+     },
+     {
+      "role": "agent",
+      "text": "Welcome back.",
+      "restored": true
+     }
+    ],
+    "out": null
+   },
+   {
+    "name": "said on a call",
+    "turns": [
+     {
+      "role": "agent",
+      "text": "Anything else?",
+      "channel": "voice"
+     }
+    ],
+    "out": null
+   },
+   {
+    "name": "Hindi",
+    "turns": [
+     {
+      "role": "customer",
+      "text": "पैसे कैसे जोड़ें?"
+     },
+     {
+      "role": "agent",
+      "text": "**वॉलेट** पर टैप करें।"
+     }
+    ],
+    "out": {
+     "text": "वॉलेट पर टैप करें।",
+     "live": false
+    }
    }
   ]
  },
@@ -8835,6 +9179,1833 @@
      2,
      1
     ]
+   }
+  ],
+  "clearConstants": {
+   "words": 60,
+   "gap": 24
+  },
+  "clear": [
+   {
+    "frame": {
+     "x": 20,
+     "y": 300,
+     "width": 350,
+     "height": 56
+    },
+    "list": {
+     "x": 0,
+     "y": 100,
+     "width": 390,
+     "height": 744
+    },
+    "bars": [
+     {
+      "x": 12,
+      "y": 738,
+      "width": 366,
+      "height": 60
+     }
+    ],
+    "out": 0
+   },
+   {
+    "frame": {
+     "x": 20,
+     "y": 622,
+     "width": 350,
+     "height": 56
+    },
+    "list": {
+     "x": 0,
+     "y": 100,
+     "width": 390,
+     "height": 744
+    },
+    "bars": [
+     {
+      "x": 12,
+      "y": 738,
+      "width": 366,
+      "height": 60
+     }
+    ],
+    "out": 0
+   },
+   {
+    "frame": {
+     "x": 20,
+     "y": 660,
+     "width": 350,
+     "height": 56
+    },
+    "list": {
+     "x": 0,
+     "y": 100,
+     "width": 390,
+     "height": 744
+    },
+    "bars": [
+     {
+      "x": 12,
+      "y": 738,
+      "width": 366,
+      "height": 60
+     }
+    ],
+    "out": 62
+   },
+   {
+    "frame": {
+     "x": 20,
+     "y": 730,
+     "width": 350,
+     "height": 56
+    },
+    "list": {
+     "x": 0,
+     "y": 100,
+     "width": 390,
+     "height": 744
+    },
+    "bars": [
+     {
+      "x": 12,
+      "y": 738,
+      "width": 366,
+      "height": 60
+     }
+    ],
+    "out": 132
+   },
+   {
+    "frame": {
+     "x": 20,
+     "y": 1200,
+     "width": 350,
+     "height": 56
+    },
+    "list": {
+     "x": 0,
+     "y": 100,
+     "width": 390,
+     "height": 744
+    },
+    "bars": [
+     {
+      "x": 12,
+      "y": 738,
+      "width": 366,
+      "height": 60
+     }
+    ],
+    "out": 602
+   },
+   {
+    "frame": {
+     "x": 20,
+     "y": -200,
+     "width": 350,
+     "height": 56
+    },
+    "list": {
+     "x": 0,
+     "y": 100,
+     "width": 390,
+     "height": 744
+    },
+    "bars": [
+     {
+      "x": 12,
+      "y": 738,
+      "width": 366,
+      "height": 60
+     }
+    ],
+    "out": 0
+   },
+   {
+    "frame": {
+     "x": 20,
+     "y": 300,
+     "width": 350,
+     "height": 500
+    },
+    "list": {
+     "x": 0,
+     "y": 100,
+     "width": 390,
+     "height": 744
+    },
+    "bars": [
+     {
+      "x": 12,
+      "y": 738,
+      "width": 366,
+      "height": 60
+     }
+    ],
+    "out": 146
+   },
+   {
+    "frame": {
+     "x": 20,
+     "y": 300,
+     "width": 350,
+     "height": 600
+    },
+    "list": {
+     "x": 0,
+     "y": 100,
+     "width": 390,
+     "height": 744
+    },
+    "bars": [
+     {
+      "x": 12,
+      "y": 738,
+      "width": 366,
+      "height": 60
+     }
+    ],
+    "out": 176
+   },
+   {
+    "frame": {
+     "x": 20,
+     "y": 90,
+     "width": 350,
+     "height": 640
+    },
+    "list": {
+     "x": 0,
+     "y": 100,
+     "width": 390,
+     "height": 744
+    },
+    "bars": [
+     {
+      "x": 12,
+      "y": 738,
+      "width": 366,
+      "height": 60
+     }
+    ],
+    "out": 0
+   },
+   {
+    "frame": {
+     "x": 20,
+     "y": 300,
+     "width": 350,
+     "height": 700
+    },
+    "list": {
+     "x": 0,
+     "y": 100,
+     "width": 390,
+     "height": 744
+    },
+    "bars": [
+     {
+      "x": 12,
+      "y": 738,
+      "width": 366,
+      "height": 60
+     }
+    ],
+    "out": 0
+   },
+   {
+    "frame": {
+     "x": 20,
+     "y": 40,
+     "width": 350,
+     "height": 900
+    },
+    "list": {
+     "x": 0,
+     "y": 100,
+     "width": 390,
+     "height": 744
+    },
+    "bars": [
+     {
+      "x": 12,
+      "y": 738,
+      "width": 366,
+      "height": 60
+     }
+    ],
+    "out": 0
+   },
+   {
+    "frame": {
+     "x": 20,
+     "y": 810,
+     "width": 350,
+     "height": 20
+    },
+    "list": {
+     "x": 0,
+     "y": 100,
+     "width": 390,
+     "height": 744
+    },
+    "bars": [
+     {
+      "x": 12,
+      "y": 738,
+      "width": 366,
+      "height": 60
+     }
+    ],
+    "out": 0
+   },
+   {
+    "frame": {
+     "x": 20,
+     "y": 650,
+     "width": 350,
+     "height": 50
+    },
+    "list": {
+     "x": 0,
+     "y": 100,
+     "width": 390,
+     "height": 600
+    },
+    "bars": [
+     {
+      "x": 12,
+      "y": 738,
+      "width": 366,
+      "height": 60
+     }
+    ],
+    "out": 46
+   },
+   {
+    "frame": {
+     "x": 20,
+     "y": 600,
+     "width": 350,
+     "height": 50
+    },
+    "list": {
+     "x": 0,
+     "y": 100,
+     "width": 390,
+     "height": 560
+    },
+    "bars": [
+     {
+      "x": 12,
+      "y": 738,
+      "width": 366,
+      "height": 60
+     }
+    ],
+    "out": 0
+   },
+   {
+    "frame": {
+     "x": 20,
+     "y": 730,
+     "width": 350,
+     "height": 56
+    },
+    "list": {
+     "x": 0,
+     "y": 100,
+     "width": 390,
+     "height": 744
+    },
+    "bars": [],
+    "out": 0
+   },
+   {
+    "frame": {
+     "x": 20,
+     "y": 730,
+     "width": 350,
+     "height": 56
+    },
+    "list": {
+     "x": 0,
+     "y": 100,
+     "width": 390,
+     "height": 744
+    },
+    "bars": [
+     {
+      "x": 0,
+      "y": 100,
+      "width": 390,
+      "height": 744
+     }
+    ],
+    "out": 0
+   },
+   {
+    "frame": {
+     "x": 20,
+     "y": 730,
+     "width": 300,
+     "height": 56
+    },
+    "list": {
+     "x": 0,
+     "y": 100,
+     "width": 1000,
+     "height": 744
+    },
+    "bars": [
+     {
+      "x": 620,
+      "y": 738,
+      "width": 366,
+      "height": 60
+     }
+    ],
+    "out": 0
+   },
+   {
+    "frame": {
+     "x": 20,
+     "y": 430,
+     "width": 350,
+     "height": 56
+    },
+    "list": {
+     "x": 0,
+     "y": 100,
+     "width": 390,
+     "height": 744
+    },
+    "bars": [
+     {
+      "x": 12,
+      "y": 400,
+      "width": 366,
+      "height": 60
+     }
+    ],
+    "out": -54
+   },
+   {
+    "frame": {
+     "x": 20,
+     "y": 330,
+     "width": 350,
+     "height": 56
+    },
+    "list": {
+     "x": 0,
+     "y": 100,
+     "width": 390,
+     "height": 744
+    },
+    "bars": [
+     {
+      "x": 12,
+      "y": 400,
+      "width": 366,
+      "height": 60
+     }
+    ],
+    "out": 70
+   },
+   {
+    "frame": {
+     "x": 20,
+     "y": 900,
+     "width": 350,
+     "height": 56
+    },
+    "list": {
+     "x": 0,
+     "y": 100,
+     "width": 390,
+     "height": 744
+    },
+    "bars": [
+     {
+      "x": 12,
+      "y": 400,
+      "width": 366,
+      "height": 60
+     }
+    ],
+    "out": 0
+   },
+   {
+    "frame": {
+     "x": 20,
+     "y": 120,
+     "width": 350,
+     "height": 56
+    },
+    "list": {
+     "x": 0,
+     "y": 100,
+     "width": 390,
+     "height": 744
+    },
+    "bars": [
+     {
+      "x": 12,
+      "y": 110,
+      "width": 366,
+      "height": 60
+     }
+    ],
+    "out": -74
+   },
+   {
+    "frame": {
+     "x": 20,
+     "y": 500,
+     "width": 350,
+     "height": 56
+    },
+    "list": {
+     "x": 0,
+     "y": 100,
+     "width": 390,
+     "height": 744
+    },
+    "bars": [
+     {
+      "x": 12,
+      "y": 738,
+      "width": 366,
+      "height": 60
+     },
+     {
+      "x": 12,
+      "y": 300,
+      "width": 366,
+      "height": 430
+     }
+    ],
+    "out": 340
+   }
+  ],
+  "chatCovers": [
+   {
+    "frame": {
+     "x": 20,
+     "y": 1000,
+     "width": 780,
+     "height": 44
+    },
+    "view": {
+     "x": 0,
+     "y": 0,
+     "width": 820,
+     "height": 1180
+    },
+    "chat": {
+     "x": 12,
+     "y": 660,
+     "width": 796,
+     "height": 400
+    },
+    "out": true
+   },
+   {
+    "frame": {
+     "x": 20,
+     "y": 300,
+     "width": 780,
+     "height": 48
+    },
+    "view": {
+     "x": 0,
+     "y": 0,
+     "width": 820,
+     "height": 1180
+    },
+    "chat": {
+     "x": 12,
+     "y": 660,
+     "width": 796,
+     "height": 400
+    },
+    "out": false
+   },
+   {
+    "frame": {
+     "x": 20,
+     "y": 630,
+     "width": 780,
+     "height": 48
+    },
+    "view": {
+     "x": 0,
+     "y": 0,
+     "width": 820,
+     "height": 1180
+    },
+    "chat": {
+     "x": 12,
+     "y": 660,
+     "width": 796,
+     "height": 400
+    },
+    "out": false
+   },
+   {
+    "frame": {
+     "x": 20,
+     "y": 640,
+     "width": 780,
+     "height": 48
+    },
+    "view": {
+     "x": 0,
+     "y": 0,
+     "width": 820,
+     "height": 1180
+    },
+    "chat": {
+     "x": 12,
+     "y": 660,
+     "width": 796,
+     "height": 400
+    },
+    "out": true
+   },
+   {
+    "frame": {
+     "x": 20,
+     "y": 500,
+     "width": 780,
+     "height": 48
+    },
+    "view": {
+     "x": 0,
+     "y": 0,
+     "width": 820,
+     "height": 1180
+    },
+    "chat": {
+     "x": 376,
+     "y": 376,
+     "width": 420,
+     "height": 760
+    },
+    "out": true
+   },
+   {
+    "frame": {
+     "x": 20,
+     "y": 300,
+     "width": 780,
+     "height": 48
+    },
+    "view": {
+     "x": 0,
+     "y": 0,
+     "width": 820,
+     "height": 1180
+    },
+    "chat": {
+     "x": 376,
+     "y": 376,
+     "width": 420,
+     "height": 760
+    },
+    "out": false
+   },
+   {
+    "frame": {
+     "x": 20,
+     "y": 500,
+     "width": 300,
+     "height": 48
+    },
+    "view": {
+     "x": 0,
+     "y": 0,
+     "width": 820,
+     "height": 1180
+    },
+    "chat": {
+     "x": 376,
+     "y": 376,
+     "width": 420,
+     "height": 760
+    },
+    "out": false
+   },
+   {
+    "frame": {
+     "x": 600,
+     "y": 700,
+     "width": 120,
+     "height": 40
+    },
+    "view": {
+     "x": 0,
+     "y": 0,
+     "width": 820,
+     "height": 1180
+    },
+    "chat": {
+     "x": 376,
+     "y": 376,
+     "width": 420,
+     "height": 760
+    },
+    "out": true
+   },
+   {
+    "frame": {
+     "x": 20,
+     "y": 500,
+     "width": 1140,
+     "height": 48
+    },
+    "view": {
+     "x": 0,
+     "y": 0,
+     "width": 1180,
+     "height": 820
+    },
+    "chat": {
+     "x": 736,
+     "y": 38,
+     "width": 420,
+     "height": 738
+    },
+    "out": false
+   },
+   {
+    "frame": {
+     "x": -400,
+     "y": 500,
+     "width": 1000,
+     "height": 48
+    },
+    "view": {
+     "x": 0,
+     "y": 0,
+     "width": 820,
+     "height": 1180
+    },
+    "chat": {
+     "x": 376,
+     "y": 376,
+     "width": 420,
+     "height": 760
+    },
+    "out": false
+   },
+   {
+    "frame": {
+     "x": -400,
+     "y": 500,
+     "width": 1180,
+     "height": 48
+    },
+    "view": {
+     "x": 0,
+     "y": 0,
+     "width": 820,
+     "height": 1180
+    },
+    "chat": {
+     "x": 376,
+     "y": 376,
+     "width": 420,
+     "height": 760
+    },
+    "out": true
+   },
+   {
+    "frame": {
+     "x": 400,
+     "y": 1300,
+     "width": 300,
+     "height": 48
+    },
+    "view": {
+     "x": 0,
+     "y": 0,
+     "width": 820,
+     "height": 1180
+    },
+    "chat": {
+     "x": 0,
+     "y": 0,
+     "width": 820,
+     "height": 1400
+    },
+    "out": false
+   },
+   {
+    "frame": {
+     "x": 20,
+     "y": 500,
+     "width": 780,
+     "height": 48
+    },
+    "view": {
+     "x": 0,
+     "y": 0,
+     "width": 820,
+     "height": 1180
+    },
+    "chat": {
+     "x": 0,
+     "y": 0,
+     "width": 0,
+     "height": 0
+    },
+    "out": false
+   }
+  ]
+ },
+ "screen": {
+  "constants": {
+   "lookMs": 40,
+   "stillMs": 120,
+   "mostMs": 1000,
+   "answerMs": 5300
+  },
+  "reads": [
+   {
+    "name": "page_click",
+    "r": {
+     "status": "ok",
+     "data": {
+      "ref": "e2",
+      "name": "Banana"
+     },
+     "message": "Tapped “Banana”."
+    },
+    "out": true
+   },
+   {
+    "name": "page_click",
+    "r": {
+     "status": "refused",
+     "data": {
+      "ref": "e2",
+      "name": "Banana",
+      "reason": "gone"
+     },
+     "message": "“Banana” left the screen."
+    },
+    "out": false
+   },
+   {
+    "name": "page_click",
+    "r": {
+     "status": "refused",
+     "data": {
+      "reason": "taken_over"
+     },
+     "message": "The person took over the screen (a touch of their own) before it was done. Ask them before going on."
+    },
+    "out": false
+   },
+   {
+    "name": "page_navigate",
+    "r": {
+     "status": "ok",
+     "data": {
+      "to": "/orders"
+     },
+     "message": "Opened “/orders”."
+    },
+    "out": true
+   },
+   {
+    "name": "page_navigate",
+    "r": {
+     "status": "refused",
+     "data": {
+      "to": "/orders",
+      "reason": "not_a_page"
+     },
+     "message": "“/orders” isn't a screen the app opens."
+    },
+    "out": false
+   },
+   {
+    "name": "page_fill",
+    "r": {
+     "status": "ok",
+     "data": {
+      "ref": "e2",
+      "name": "Banana"
+     },
+     "message": "Typed into “Banana”."
+    },
+    "out": false
+   },
+   {
+    "name": "page_select",
+    "r": {
+     "status": "ok",
+     "data": {
+      "ref": "e2",
+      "name": "Banana"
+     },
+     "message": "Chose “Morning” in “Banana”."
+    },
+    "out": false
+   },
+   {
+    "name": "page_scroll",
+    "r": {
+     "status": "ok",
+     "data": {
+      "direction": "down"
+     },
+     "message": "Scrolled down."
+    },
+    "out": false
+   },
+   {
+    "name": "page_point",
+    "r": {
+     "status": "ok",
+     "data": {
+      "ref": "e2",
+      "name": "Banana"
+     },
+     "message": "Pointing at “Banana”."
+    },
+    "out": false
+   },
+   {
+    "name": "page_steps",
+    "r": {
+     "status": "ok",
+     "data": {
+      "steps": [
+       {
+        "step": 1,
+        "action": "fill",
+        "status": "ok",
+        "ref": "e1",
+        "name": "It",
+        "message": "Said."
+       },
+       {
+        "step": 2,
+        "action": "click",
+        "status": "ok",
+        "ref": "e2",
+        "name": "It",
+        "message": "Said."
+       }
+      ],
+      "done": 2,
+      "of": 2
+     },
+     "message": "Did all 2 steps. Said. Said."
+    },
+    "out": true
+   },
+   {
+    "name": "page_steps",
+    "r": {
+     "status": "ok",
+     "data": {
+      "steps": [
+       {
+        "step": 1,
+        "action": "click",
+        "status": "ok",
+        "ref": "e1",
+        "name": "It",
+        "message": "Said."
+       },
+       {
+        "step": 2,
+        "action": "fill",
+        "status": "ok",
+        "ref": "e2",
+        "name": "It",
+        "message": "Said."
+       }
+      ],
+      "done": 2,
+      "of": 2
+     },
+     "message": "Did all 2 steps. Said. Said."
+    },
+    "out": false
+   },
+   {
+    "name": "page_steps",
+    "r": {
+     "status": "ok",
+     "data": {
+      "steps": [
+       {
+        "step": 1,
+        "action": "fill",
+        "status": "ok",
+        "ref": "e1",
+        "name": "It",
+        "message": "Said."
+       },
+       {
+        "step": 2,
+        "action": "navigate",
+        "status": "ok",
+        "ref": "e2",
+        "name": "It",
+        "message": "Said."
+       }
+      ],
+      "done": 2,
+      "of": 3,
+      "left": [
+       3
+      ]
+     },
+     "message": "Said. Said. Step 2 may open another screen, so the rest wait for it. Step 3 wasn't done."
+    },
+    "out": true
+   },
+   {
+    "name": "page_steps",
+    "r": {
+     "status": "ok",
+     "data": {
+      "steps": [
+       {
+        "step": 1,
+        "action": "click",
+        "status": "ok",
+        "ref": "e1",
+        "name": "It",
+        "message": "Said."
+       }
+      ],
+      "done": 1,
+      "of": 3,
+      "left": [
+       2,
+       3
+      ]
+     },
+     "message": "Did step 1 of 3: Said. Steps 2–3 weren't done. Send them in another page_steps."
+    },
+    "out": true
+   },
+   {
+    "name": "page_steps",
+    "r": {
+     "status": "refused",
+     "data": {
+      "steps": [
+       {
+        "step": 1,
+        "action": "click",
+        "status": "ok",
+        "ref": "e1",
+        "name": "It",
+        "message": "Said."
+       },
+       {
+        "step": 2,
+        "action": "fill",
+        "status": "refused",
+        "ref": "e2",
+        "name": "It",
+        "message": "Said."
+       }
+      ],
+      "done": 1,
+      "of": 3,
+      "left": [
+       3
+      ],
+      "reason": "not_found"
+     },
+     "message": "Did step 1: Said. Stopped at step 2: There is no “Size” on this screen. Step 3 wasn't done."
+    },
+    "out": true
+   },
+   {
+    "name": "page_steps",
+    "r": {
+     "status": "refused",
+     "data": {
+      "steps": [
+       {
+        "step": 1,
+        "action": "click",
+        "status": "refused",
+        "ref": "e1",
+        "name": "It",
+        "message": "Said."
+       }
+      ],
+      "done": 0,
+      "of": 3,
+      "left": [
+       2,
+       3
+      ],
+      "reason": "disabled"
+     },
+     "message": "Stopped at step 1: “Banana” is disabled. Steps 2–3 weren't done."
+    },
+    "out": false
+   },
+   {
+    "name": "page_steps",
+    "r": {
+     "status": "refused",
+     "data": {
+      "steps": [
+       {
+        "step": 1,
+        "action": "click",
+        "status": "ok",
+        "ref": "e1",
+        "name": "It",
+        "message": "Said."
+       }
+      ],
+      "done": 1,
+      "of": 3,
+      "left": [
+       2,
+       3
+      ],
+      "reason": "taken_over"
+     },
+     "message": "Did step 1: Said. Then the person took over the screen (a touch of their own). Steps 2–3 weren't done. Ask them before going on."
+    },
+    "out": false
+   },
+   {
+    "name": "page_steps",
+    "r": {
+     "status": "error",
+     "data": {
+      "steps": [
+       {
+        "step": 1,
+        "action": "click",
+        "status": "ok",
+        "ref": "e1",
+        "name": "It",
+        "message": "Said."
+       }
+      ],
+      "done": 1,
+      "of": 3,
+      "left": [
+       3
+      ],
+      "reason": "late"
+     },
+     "message": "Said. Step 2 was still going when the time ran out — check the screen before going on. Step 3 wasn't done."
+    },
+    "out": false
+   },
+   {
+    "name": "page_steps",
+    "r": {
+     "status": "refused",
+     "data": {
+      "reason": "unsupported"
+     },
+     "message": "Give the steps to do, in order."
+    },
+    "out": false
+   }
+  ],
+  "lookMs": [
+   {
+    "since": 0,
+    "out": 1000
+   },
+   {
+    "since": 900,
+    "out": 1000
+   },
+   {
+    "since": 4300,
+    "out": 1000
+   },
+   {
+    "since": 4600,
+    "out": 700
+   },
+   {
+    "since": 5000,
+    "out": 300
+   },
+   {
+    "since": 5300,
+    "out": 0
+   },
+   {
+    "since": 9000,
+    "out": 0
+   }
+  ],
+  "rests": [
+   {
+    "name": "nothing changes: at rest after 120",
+    "looks": [
+     {
+      "at": 0,
+      "seen": "home",
+      "moving": false
+     },
+     {
+      "at": 40,
+      "seen": "home",
+      "moving": false
+     },
+     {
+      "at": 80,
+      "seen": "home",
+      "moving": false
+     },
+     {
+      "at": 120,
+      "seen": "home",
+      "moving": false
+     },
+     {
+      "at": 160,
+      "seen": "home",
+      "moving": false
+     }
+    ],
+    "most": 1000,
+    "out": 3
+   },
+   {
+    "name": "a few ms late each time",
+    "looks": [
+     {
+      "at": 0,
+      "seen": "home",
+      "moving": false
+     },
+     {
+      "at": 43,
+      "seen": "home",
+      "moving": false
+     },
+     {
+      "at": 87,
+      "seen": "home",
+      "moving": false
+     },
+     {
+      "at": 131,
+      "seen": "home",
+      "moving": false
+     }
+    ],
+    "most": 1000,
+    "out": 3
+   },
+   {
+    "name": "it changes once: 120 from there",
+    "looks": [
+     {
+      "at": 0,
+      "seen": "home",
+      "moving": false
+     },
+     {
+      "at": 40,
+      "seen": "home",
+      "moving": false
+     },
+     {
+      "at": 80,
+      "seen": "bananas",
+      "moving": false
+     },
+     {
+      "at": 120,
+      "seen": "bananas",
+      "moving": false
+     },
+     {
+      "at": 160,
+      "seen": "bananas",
+      "moving": false
+     },
+     {
+      "at": 200,
+      "seen": "bananas",
+      "moving": false
+     }
+    ],
+    "most": 1000,
+    "out": 5
+   },
+   {
+    "name": "a screen slides in: not before it is there",
+    "looks": [
+     {
+      "at": 0,
+      "seen": "home",
+      "moving": false
+     },
+     {
+      "at": 40,
+      "seen": "home",
+      "moving": true
+     },
+     {
+      "at": 200,
+      "seen": "home",
+      "moving": true
+     },
+     {
+      "at": 360,
+      "seen": "home",
+      "moving": true
+     },
+     {
+      "at": 400,
+      "seen": "bananas",
+      "moving": false
+     },
+     {
+      "at": 440,
+      "seen": "bananas",
+      "moving": false
+     },
+     {
+      "at": 480,
+      "seen": "bananas",
+      "moving": false
+     },
+     {
+      "at": 520,
+      "seen": "bananas",
+      "moving": false
+     }
+    ],
+    "most": 1000,
+    "out": 7
+   },
+   {
+    "name": "the same words while it slides in don't count",
+    "looks": [
+     {
+      "at": 0,
+      "seen": "home",
+      "moving": true
+     },
+     {
+      "at": 40,
+      "seen": "home",
+      "moving": true
+     },
+     {
+      "at": 80,
+      "seen": "home",
+      "moving": true
+     },
+     {
+      "at": 120,
+      "seen": "home",
+      "moving": true
+     },
+     {
+      "at": 160,
+      "seen": "home",
+      "moving": false
+     }
+    ],
+    "most": 1000,
+    "out": -1
+   },
+   {
+    "name": "it never comes to rest: at the most",
+    "looks": [
+     {
+      "at": 0,
+      "seen": "tick 0",
+      "moving": false
+     },
+     {
+      "at": 40,
+      "seen": "tick 1",
+      "moving": false
+     },
+     {
+      "at": 80,
+      "seen": "tick 2",
+      "moving": false
+     },
+     {
+      "at": 120,
+      "seen": "tick 3",
+      "moving": false
+     },
+     {
+      "at": 160,
+      "seen": "tick 4",
+      "moving": false
+     },
+     {
+      "at": 200,
+      "seen": "tick 5",
+      "moving": false
+     },
+     {
+      "at": 240,
+      "seen": "tick 6",
+      "moving": false
+     },
+     {
+      "at": 280,
+      "seen": "tick 7",
+      "moving": false
+     },
+     {
+      "at": 320,
+      "seen": "tick 8",
+      "moving": false
+     },
+     {
+      "at": 360,
+      "seen": "tick 9",
+      "moving": false
+     },
+     {
+      "at": 400,
+      "seen": "tick 10",
+      "moving": false
+     },
+     {
+      "at": 440,
+      "seen": "tick 11",
+      "moving": false
+     },
+     {
+      "at": 480,
+      "seen": "tick 12",
+      "moving": false
+     },
+     {
+      "at": 520,
+      "seen": "tick 13",
+      "moving": false
+     },
+     {
+      "at": 560,
+      "seen": "tick 14",
+      "moving": false
+     },
+     {
+      "at": 600,
+      "seen": "tick 15",
+      "moving": false
+     },
+     {
+      "at": 640,
+      "seen": "tick 16",
+      "moving": false
+     },
+     {
+      "at": 680,
+      "seen": "tick 17",
+      "moving": false
+     },
+     {
+      "at": 720,
+      "seen": "tick 18",
+      "moving": false
+     },
+     {
+      "at": 760,
+      "seen": "tick 19",
+      "moving": false
+     },
+     {
+      "at": 800,
+      "seen": "tick 20",
+      "moving": false
+     },
+     {
+      "at": 840,
+      "seen": "tick 21",
+      "moving": false
+     },
+     {
+      "at": 880,
+      "seen": "tick 22",
+      "moving": false
+     },
+     {
+      "at": 920,
+      "seen": "tick 23",
+      "moving": false
+     },
+     {
+      "at": 960,
+      "seen": "tick 24",
+      "moving": false
+     },
+     {
+      "at": 1000,
+      "seen": "tick 25",
+      "moving": false
+     },
+     {
+      "at": 1040,
+      "seen": "tick 26",
+      "moving": false
+     }
+    ],
+    "most": 1000,
+    "out": 25
+   },
+   {
+    "name": "a screen that never arrives: at the most",
+    "looks": [
+     {
+      "at": 0,
+      "seen": "home",
+      "moving": false
+     },
+     {
+      "at": 500,
+      "seen": "home",
+      "moving": true
+     },
+     {
+      "at": 1000,
+      "seen": "home",
+      "moving": true
+     }
+    ],
+    "most": 1000,
+    "out": 2
+   },
+   {
+    "name": "less time left",
+    "most": 200,
+    "looks": [
+     {
+      "at": 0,
+      "seen": "a",
+      "moving": false
+     },
+     {
+      "at": 80,
+      "seen": "b",
+      "moving": false
+     },
+     {
+      "at": 160,
+      "seen": "c",
+      "moving": false
+     },
+     {
+      "at": 200,
+      "seen": "d",
+      "moving": false
+     },
+     {
+      "at": 240,
+      "seen": "d",
+      "moving": false
+     }
+    ],
+    "out": 3
+   },
+   {
+    "name": "no time left: the first look",
+    "most": 0,
+    "looks": [
+     {
+      "at": 0,
+      "seen": "home",
+      "moving": false
+     }
+    ],
+    "out": 0
+   },
+   {
+    "name": "not yet",
+    "looks": [
+     {
+      "at": 0,
+      "seen": "home",
+      "moving": false
+     },
+     {
+      "at": 40,
+      "seen": "home",
+      "moving": false
+     }
+    ],
+    "most": 1000,
+    "out": -1
+   },
+   {
+    "name": "no look",
+    "looks": [],
+    "most": 1000,
+    "out": -1
+   }
+  ],
+  "answers": [
+   {
+    "name": "another screen, by its title",
+    "r": {
+     "status": "ok",
+     "data": {
+      "ref": "e2",
+      "name": "Banana"
+     },
+     "message": "Tapped “Banana”."
+    },
+    "was": {
+     "screen": "home",
+     "title": "Graine Store"
+    },
+    "now": {
+     "screen": "product",
+     "title": "Bananas"
+    },
+    "out": {
+     "status": "ok",
+     "data": {
+      "ref": "e2",
+      "name": "Banana",
+      "screen": "product"
+     },
+     "message": "Tapped “Banana”. The screen is now “Bananas”."
+    }
+   },
+   {
+    "name": "the same one",
+    "r": {
+     "status": "ok",
+     "data": {
+      "ref": "e2",
+      "name": "Banana"
+     },
+     "message": "Tapped “Banana”."
+    },
+    "was": {
+     "screen": "home",
+     "title": "Graine Store"
+    },
+    "now": {
+     "screen": "home",
+     "title": "Graine Store"
+    },
+    "out": {
+     "status": "ok",
+     "data": {
+      "ref": "e2",
+      "name": "Banana"
+     },
+     "message": "Tapped “Banana”."
+    }
+   },
+   {
+    "name": "the same one, another product in it",
+    "r": {
+     "status": "ok",
+     "data": {
+      "ref": "e2",
+      "name": "Banana"
+     },
+     "message": "Tapped “Apple”."
+    },
+    "was": {
+     "screen": "product",
+     "title": "Bananas"
+    },
+    "now": {
+     "screen": "product",
+     "title": "Apples"
+    },
+    "out": {
+     "status": "ok",
+     "data": {
+      "ref": "e2",
+      "name": "Banana",
+      "screen": "product"
+     },
+     "message": "Tapped “Apple”. The screen is now “Apples”."
+    }
+   },
+   {
+    "name": "one without a title: its name",
+    "r": {
+     "status": "ok",
+     "data": {
+      "to": "/orders"
+     },
+     "message": "Opened “/orders”."
+    },
+    "was": {
+     "screen": "home",
+     "title": "Graine Store"
+    },
+    "now": {
+     "screen": "orders"
+    },
+    "out": {
+     "status": "ok",
+     "data": {
+      "to": "/orders",
+      "screen": "orders"
+     },
+     "message": "Opened “/orders”. The screen is now “orders”."
+    }
+   },
+   {
+    "name": "the first one the app reports",
+    "r": {
+     "status": "ok",
+     "data": {
+      "ref": "e2",
+      "name": "Banana"
+     },
+     "message": "Tapped “Banana”."
+    },
+    "was": null,
+    "now": {
+     "screen": "product",
+     "title": "Bananas"
+    },
+    "out": {
+     "status": "ok",
+     "data": {
+      "ref": "e2",
+      "name": "Banana",
+      "screen": "product"
+     },
+     "message": "Tapped “Banana”. The screen is now “Bananas”."
+    }
+   },
+   {
+    "name": "none reported",
+    "r": {
+     "status": "ok",
+     "data": {
+      "ref": "e2",
+      "name": "Banana"
+     },
+     "message": "Tapped “Banana”."
+    },
+    "was": {
+     "screen": "home",
+     "title": "Graine Store"
+    },
+    "now": null,
+    "out": {
+     "status": "ok",
+     "data": {
+      "ref": "e2",
+      "name": "Banana"
+     },
+     "message": "Tapped “Banana”."
+    }
+   },
+   {
+    "name": "a refusal says it too: the person moved on",
+    "r": {
+     "status": "refused",
+     "data": {
+      "ref": "e2",
+      "name": "Banana",
+      "reason": "gone"
+     },
+     "message": "That element is no longer on the screen."
+    },
+    "was": {
+     "screen": "home",
+     "title": "Graine Store"
+    },
+    "now": {
+     "screen": "product",
+     "title": "Bananas"
+    },
+    "out": {
+     "status": "refused",
+     "data": {
+      "ref": "e2",
+      "name": "Banana",
+      "reason": "gone",
+      "screen": "product"
+     },
+     "message": "That element is no longer on the screen. The screen is now “Bananas”."
+    }
+   },
+   {
+    "name": "one line, at most 80 characters",
+    "r": {
+     "status": "ok",
+     "data": {
+      "ref": "e2",
+      "name": "Banana"
+     },
+     "message": "Tapped “Banana”."
+    },
+    "was": {
+     "screen": "home",
+     "title": "Graine Store"
+    },
+    "now": {
+     "screen": " product\npage ",
+     "title": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    "out": {
+     "status": "ok",
+     "data": {
+      "ref": "e2",
+      "name": "Banana",
+      "screen": "product page"
+     },
+     "message": "Tapped “Banana”. The screen is now “bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb…”."
+    }
+   },
+   {
+    "name": "no words for it",
+    "r": {
+     "status": "ok",
+     "data": {
+      "ref": "e2",
+      "name": "Banana"
+     },
+     "message": "Tapped “Banana”."
+    },
+    "was": {
+     "screen": "home",
+     "title": "Graine Store"
+    },
+    "now": {
+     "screen": "  "
+    },
+    "out": {
+     "status": "ok",
+     "data": {
+      "ref": "e2",
+      "name": "Banana"
+     },
+     "message": "Tapped “Banana”."
+    }
    }
   ]
  },

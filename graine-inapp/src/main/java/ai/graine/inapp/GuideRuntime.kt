@@ -11,6 +11,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
 import android.view.animation.DecelerateInterpolator
 import android.widget.AbsListView
 import org.json.JSONObject
@@ -36,6 +37,8 @@ internal class GuideRuntime(private val graine: GraineInApp) : GuideHost {
     /** The snapshot the frame carries (§10.3), as last made on the main thread; read from any thread. */
     @Volatile private var page: JSONObject? = null
     private var pageText: String? = null
+    /** It says something no frame has carried yet. Main thread. */
+    private var pageUnsent = false
     private var unwatchMarks: (() -> Unit)? = null
     private var polling = false
     private val poll = Runnable { pollPage() }
@@ -91,6 +94,7 @@ internal class GuideRuntime(private val graine: GraineInApp) : GuideHost {
         stopPolling()
         page = null
         pageText = null
+        pageUnsent = false
         stage?.dispose()
         stage = null
         folded = false
@@ -104,11 +108,14 @@ internal class GuideRuntime(private val graine: GraineInApp) : GuideHost {
     /** The snapshot for the frame: made now on the main thread, else the last one made there. */
     fun pageForFrame(): JSONObject? {
         if (session == null) return null
-        if (Looper.myLooper() == Looper.getMainLooper()) refreshPage(notify = false)
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            refreshPage(notify = false)
+            pageUnsent = false
+        }
         return page
     }
 
-    /** The snapshot made again; when it says something new and [notify], a frame carries it (the context's own 400 ms pace). */
+    /** The snapshot made again; when it says something no frame has carried and [notify], one will (the context's own 400 ms pace). */
     private fun refreshPage(notify: Boolean) {
         val s = session ?: return
         val snap = runCatching {
@@ -116,10 +123,12 @@ internal class GuideRuntime(private val graine: GraineInApp) : GuideHost {
         }.getOrNull() ?: return
         val json = snap.toJson()
         val text = json.toString()
-        if (text == pageText) return
-        pageText = text
-        page = json
-        if (notify) graine.guideChanged()
+        if (text != pageText) {
+            pageText = text
+            page = json
+            pageUnsent = true
+        }
+        if (notify && pageUnsent) graine.guideChanged()
     }
 
     /** A conversation came up or went down: while one is open the snapshot follows the screen, no more often than every 400 ms. */
@@ -132,6 +141,8 @@ internal class GuideRuntime(private val graine: GraineInApp) : GuideHost {
         } else if (!live && polling) {
             stopPolling()
         }
+        // What stayed to be read beside a typed answer goes with that conversation; a call has the agent's voice.
+        if (!typed()) stage?.letGo()
         // The conversation is over: whatever the guide folded away, and what the person kept open, went with it.
         if (!live) {
             folded = false
@@ -156,7 +167,17 @@ internal class GuideRuntime(private val graine: GraineInApp) : GuideHost {
     override fun pieces(): List<GuidePiece> = GuideMarks.entries()
     override fun lastId(): Int = GuideMarks.lastId()
     override fun screen(): GuideRect = GuideScreens.screenRect()
-    override fun screenName(): String? = AppShared.screen?.screen
+    override fun screenNow(): AppScreenName? = AppShared.screen?.let { AppScreenName(it.screen, it.title) }
+    override fun sees(): String {
+        refreshPage(notify = false)
+        return "${AppShared.screen} $pageText"
+    }
+    override fun arriving(): Boolean = GuideScreens.arriving()
+    override fun sendScreen() {
+        refreshPage(notify = false)
+        graine.sendScreenNow(pageUnsent)
+    }
+    override fun typed(): Boolean = graine.inTextChat()
     override fun scrolled(): Double? = GuideScroll.scrolled()
     override fun reducedMotion(): Boolean = GuideScreens.reducedMotion(graine.application)
     override fun veto(): GuideVeto? = GuideMarks.veto
@@ -209,6 +230,17 @@ internal class GuideRuntime(private val graine: GraineInApp) : GuideHost {
         }
     }
 
+    /** The element is in its place now, and a chat beside the app stands on it, or has its keyboard there: it folds away as a phone's does. True when one did. */
+    fun uncover(f: GuideRect): Boolean {
+        if (keptOpen) return false
+        val window = GuideScreens.windowRect()
+        val on = GuideBars.of(graine).filter { b -> listOfNotNull(b.guideChat(), b.guideKeyboard()).any { AppGuide.chatCovers(f, window, it) } }
+        if (on.isEmpty()) return false
+        fold()
+        on.forEach { it.guideStepAside() }
+        return true
+    }
+
     private fun fold() {
         folded = true
         hold()
@@ -225,6 +257,7 @@ internal class GuideRuntime(private val graine: GraineInApp) : GuideHost {
 
     /** The person brought the folded chat back while the guide is on this answer: it stays open until they say something new. */
     fun personReopened() {
+        stage?.letGo()
         if (!folded) return
         folded = false
         keptOpen = true
@@ -233,15 +266,90 @@ internal class GuideRuntime(private val graine: GraineInApp) : GuideHost {
     private fun saidSomethingNew() {
         keptOpen = false
         hookCalled = false
+        stage?.letGo()
     }
+
+    // ── the bar's card of the agent's words, beside what the guide shows (§10.4) ──
+
+    /** Where the ring is in [root]'s window (its pixels): null while none shows there. */
+    fun ringIn(root: View): Rect? = stage?.ringIn(root)
+
+    /** The ring came, went or moved: the card with the agent's words never stands on what it shows. */
+    fun ringMoved() {
+        for (b in GuideBars.of(graine)) b.guideMakeWay()
+    }
+
+    /** A bar took another size or place: the tag and a note look whether their side is still free. */
+    fun barMoved() {
+        stage?.chooseAgain()
+    }
+}
+
+/**
+ * Another of the app's screens on its way in: the last one went to the back and
+ * none has come up, or the one that came up hasn't had the focus yet — its marks
+ * count from then on ([GuideScreens.inFront]), and it has been laid out by then.
+ * One that doesn't get it (the phone's shade has it) is waited for a second at
+ * most. Pure.
+ */
+internal class ScreenComing {
+    private var between = false
+    private var cameAt: Long? = null
+
+    fun left() { between = true }
+    fun came(now: Long) { between = false; cameAt = now }
+    /** One of the SDK's own is up: the marks under it count as they are. */
+    fun cameOverTheApp() { between = false; cameAt = null }
+
+    fun look(now: Long, focused: Boolean): Boolean {
+        if (between) return true
+        val at = cameAt ?: return false
+        if (focused || now - at >= AppGuide.SCREEN_MOST_MS) cameAt = null
+        return cameAt != null
+    }
+}
+
+/**
+ * The SDK's own chat over the app's screen — a sheet, or a screen of its own.
+ * The marks under it count: the person knows what is there. They go on counting
+ * as the chat leaves, until a window of the app's has the focus again: in
+ * between none has it, and what the guide folded the chat away for would be
+ * gone. A slow phone takes its time over that; three seconds at most. Pure.
+ */
+internal class ChatOver {
+    private var at: Long? = null
+
+    fun look(now: Long, over: Boolean, focused: () -> Boolean): Boolean {
+        if (over) { at = now; return true }
+        val t = at ?: return false
+        if (now - t >= LEAVES_MS || focused()) at = null
+        return at != null
+    }
+
+    /** One of the app's windows was seen with the focus: what opens over it from now on is another screen. */
+    fun focusIsBack() { at = null }
+
+    companion object { const val LEAVES_MS = 3_000L }
 }
 
 /** The screens the person is on: the app's own, and the SDK's chat screen over it. Fed by every agent's activity callbacks. */
 internal object GuideScreens {
     private var app: WeakReference<Activity>? = null
     private var chat: WeakReference<GraineChatActivity>? = null
+    private val coming = ScreenComing()
+    private val chatOver = ChatOver()
+
+    /** The app is in front, whichever of its windows has the focus. */
+    private fun appInFront(): Boolean = AppShared.all().any { it.foreground }
+
+    /** One of the app's own windows has the focus: its screen's, or one with a mark that it opened over it. */
+    private fun appFocused(): Boolean = appWindowView()?.hasWindowFocus() == true || GuideMarks.frontRoot() != null
+
+    /** Another screen is on its way in, and the app is still the one in front. */
+    fun arriving(): Boolean = appInFront() && coming.look(SystemClock.uptimeMillis(), appFocused())
 
     fun resumed(a: Activity) {
+        coming.cameOverTheApp()
         when (a) {
             is GraineChatActivity -> {
                 val was = chat?.get()
@@ -250,11 +358,15 @@ internal object GuideScreens {
                 if (was !== a) AppShared.all().forEach { g -> g.guide?.personReopened() }
             }
             is GraineCallActivity, is GraineCallPermissionActivity -> {}
-            else -> app = WeakReference(a)
+            else -> {
+                app = WeakReference(a)
+                coming.came(SystemClock.uptimeMillis())
+            }
         }
     }
 
     fun paused(a: Activity) {
+        coming.left()
         if (chat?.get() === a) chat = null
     }
 
@@ -273,16 +385,17 @@ internal object GuideScreens {
      */
     fun frontWindowView(): View? {
         val app = appWindowView()
-        return if (app != null && (app.hasWindowFocus() || ownChatInFront())) app else GuideMarks.frontRoot()
+        return if (app != null && (app.hasWindowFocus() || underOwnChat())) app else GuideMarks.frontRoot()
     }
 
     /**
-     * The SDK's own chat is over the app's screen: a bar's sheet, or the chat
-     * screen. Not while the app is out of sight — the phone locked, another app
-     * in front — however long the sheet stays open under it.
+     * The SDK's own chat is over the app's screen — a bar's sheet, or the chat
+     * screen — or is leaving it ([ChatOver]). Not while the app is out of sight —
+     * the phone locked, another app in front — however long the sheet stays open
+     * under it.
      */
-    fun ownChatInFront(): Boolean = AppShared.all().any { it.foreground } &&
-        (chatScreen() != null || GuideBars.all().any { it.guideSheetShowing() })
+    private fun underOwnChat(): Boolean = appInFront() &&
+        chatOver.look(SystemClock.uptimeMillis(), chatScreen() != null || GuideBars.all().any { it.guideSheetShowing() }) { appFocused() }
 
     /**
      * Not behind another screen: its window has the focus — or the SDK's own
@@ -291,24 +404,45 @@ internal object GuideScreens {
     fun inFront(host: View?): Boolean {
         val v = host ?: return false
         if (!v.isAttachedToWindow) return false
-        if (v.hasWindowFocus()) return true
-        if (!ownChatInFront()) return false
+        if (v.hasWindowFocus()) { chatOver.focusIsBack(); return true }
+        if (!underOwnChat()) return false
         val a = Ui.activity(v.context) ?: return false
         return a === appActivity()
     }
 
-    /** The screen, in dp: the part of the person's window the system's bars and keyboard leave. */
-    fun screenRect(): GuideRect {
+    /** The screen, in dp: the part of the person's window the system's bars and keyboard leave; all but its bars where the keyboard is [leaving]. */
+    fun screenRect(leaving: Boolean = false): GuideRect {
         val decor = appWindowView()
         if (decor != null && decor.isAttachedToWindow) {
             val r = Rect()
             decor.getWindowVisibleDisplayFrame(r)
+            if (leaving) {
+                val at = IntArray(2)
+                decor.getLocationOnScreen(at)
+                r.bottom = maxOf(r.bottom, at[1] + decor.height - barBelow(decor))
+            }
             val d = decor.resources.displayMetrics.density.toDouble()
             if (r.width() > 0 && r.height() > 0) return GuideRect(r.left / d, r.top / d, r.width() / d, r.height() / d)
         }
         val m = Resources.getSystem()?.displayMetrics ?: return GuideRect(0.0, 0.0, 0.0, 0.0)
         val d = m.density.toDouble()
         return GuideRect(0.0, 0.0, m.widthPixels / d, m.heightPixels / d)
+    }
+
+    /** What the system's navigation bar takes of a window's lower edge, in px, whatever the keyboard does. */
+    @Suppress("DEPRECATION")
+    private fun barBelow(decor: View): Int {
+        val insets = decor.rootWindowInsets ?: return 0
+        return if (Build.VERSION.SDK_INT >= 30) insets.getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars()).bottom else insets.stableInsetBottom
+    }
+
+    /** All of the person's window on the screen, in dp: what the system's bars and the keyboard cover too. */
+    fun windowRect(): GuideRect {
+        val decor = appWindowView()?.takeIf { it.isAttachedToWindow && it.width > 0 && it.height > 0 } ?: return screenRect()
+        val at = IntArray(2)
+        decor.getLocationOnScreen(at)
+        val d = decor.resources.displayMetrics.density.toDouble()
+        return GuideRect(at[0] / d, at[1] / d, decor.width / d, decor.height / d)
     }
 
     /** Remove animations (or a zero animator scale): the ring and its tag at once, no tap to see, typing at once. */
@@ -324,6 +458,31 @@ internal object GuideBars {
     fun remove(b: GraineAgentBarView) = synchronized(bars) { bars.remove(b) }
     fun all(): List<GraineAgentBarView> = synchronized(bars) { bars.toList() }
     fun of(g: GraineInApp): List<GraineAgentBarView> = all().filter { it.graine === g }
+
+    /**
+     * What of them stands over the app in [root]'s window while the guide shows
+     * something, on the screen, in dp, with the keyboard of a chat beside the
+     * app. Not asked of the window's own root: a screen the SDK's chat screen
+     * covers is stopped, which makes it invisible, and its bar is there again
+     * with it.
+     */
+    fun standing(root: View): List<GuideRect> =
+        all().filter { it.rootView === root && standsIn(root, it) }.flatMap { listOfNotNull(it.guideStands(), it.guideKeyboard()) }
+
+    /** A chat is folding away in [root]'s window. */
+    fun folding(root: View?): Boolean = root != null && all().any { it.rootView === root && it.guideFolds() }
+
+    /** And its keyboard is leaving with it. */
+    fun comingDown(root: View?): Boolean = root != null && all().any { it.rootView === root && it.guideComesDown() }
+
+    private fun standsIn(root: View, bar: View): Boolean {
+        var v = bar
+        while (v !== root) {
+            if (v.visibility != View.VISIBLE) return false
+            v = v.parent as? View ?: return false
+        }
+        return true
+    }
 }
 
 /**
@@ -366,15 +525,18 @@ internal object GuideScroll {
             }
             if (v is ViewGroup) for (i in 0 until v.childCount) walk(v.getChildAt(i))
         }
-        walk(root)
+        // The window's own root is left out: a screen the SDK's chat screen covers is stopped, which makes its root invisible.
+        if (root is ViewGroup) for (i in 0 until root.childCount) walk(root.getChildAt(i)) else walk(root)
         cached = best?.let { WeakReference(it) }
         cachedAt = now
         return best
     }
 
-    /** The main list, where it shows on the screen now, in dp. */
-    fun frame(): GuideRect? {
-        val v = mainList() ?: return null
+    /** The main list, where it shows on the screen now. */
+    fun frame(): GuideRect? = mainList()?.let { shown(it) }
+
+    /** Where a list shows on the screen now, in dp. */
+    fun shown(v: View): GuideRect? {
         val r = Rect()
         if (!v.getGlobalVisibleRect(r)) return null
         val origin = IntArray(2)
@@ -416,7 +578,8 @@ internal object GuideScroll {
         return true
     }
 
-    private fun by(v: View, dy: Int, reduced: Boolean) {
+    /** A list moved by [dy] pixels, as far as it can go. */
+    fun by(v: View, dy: Int, reduced: Boolean) {
         if (reduced) { step(v, dy); return }
         var done = 0
         ValueAnimator.ofInt(0, dy).apply {

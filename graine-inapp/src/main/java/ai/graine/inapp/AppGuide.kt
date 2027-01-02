@@ -155,6 +155,15 @@ internal data class AppAnswer(val status: String, val data: Map<String, Any?>, v
  */
 internal data class NotePlace(val side: Int, val x: Double, val y: Double)
 
+/** How long an action's ring stays, with its tag or its note: [ms]; then, in a typed conversation, up to [stayMs] ([AppGuide.showsFor]). */
+internal data class GuideShows(val ms: Long, val stayMs: Long)
+
+/** The agent's words above the bar while the guide has the chat folded away; [live]: still arriving. */
+internal data class FoldedWords(val text: String, val live: Boolean)
+
+/** The screen the app reported (setScreen): its name, and the title people see. */
+internal data class AppScreenName(val screen: String, val title: String? = null)
+
 /** The element a request names, or why there is none. */
 internal data class Found(val target: AppTarget?, val ref: String, val why: String? = null)
 
@@ -226,6 +235,8 @@ internal object GuideMotion {
     const val REST_MS = 1600L
     const val FADE_MS = 220L
     const val HIGHLIGHT_MS = 2400L
+    /** In a typed conversation no voice goes with the ring: what the guide pointed at or highlighted keeps it this long at most. */
+    const val STAY_MS = 30_000L
     /** A note beside the ring: its card is at most this wide, this far from the element. */
     const val NOTE_WIDE = 260.0
     const val NOTE_GAP = 14.0
@@ -244,6 +255,7 @@ internal object GuideMotion {
         "labelFrom" to LABEL_FROM, "labelNameMax" to LABEL_NAME_MAX.toDouble(), "edge" to EDGE,
         "pressMs" to PRESS_MS.toDouble(), "pressSize" to PRESS_SIZE, "pressFrom" to PRESS_FROM, "pressTo" to PRESS_TO,
         "restMs" to REST_MS.toDouble(), "fadeMs" to FADE_MS.toDouble(), "highlightMs" to HIGHLIGHT_MS.toDouble(),
+        "stayMs" to STAY_MS.toDouble(),
         "noteWide" to NOTE_WIDE, "noteGap" to NOTE_GAP, "noteReadMs" to NOTE_READ_MS.toDouble(), "noteCharMs" to NOTE_CHAR_MS.toDouble(),
         "typeTickMs" to TYPE_TICK_MS.toDouble(), "typeAllMs" to TYPE_ALL_MS.toDouble(), "settleMs" to SETTLE_MS.toDouble(),
     )
@@ -277,6 +289,15 @@ internal object AppGuide {
     /** page_steps: the answer's time, and the latest it may leave. */
     const val STEPS_BUDGET_MS = 4_500L
     const val STEPS_GUARD_MS = 5_000L
+    /**
+     * The screen read back after a tap or an opened screen ([ScreenRest]): a look this often, at rest once it has been
+     * the same this long, for at most so long, and within so long of the request: before a conversation answers in the
+     * app's place that the action did not finish ([CallFrames.ACTION_ANSWER_BY_MS]).
+     */
+    const val SCREEN_LOOK_MS = 40L
+    const val SCREEN_STILL_MS = 120L
+    const val SCREEN_MOST_MS = 1_000L
+    const val SCREEN_ANSWER_MS = 5_300L
 
     val ROLES = listOf("button", "link", "textbox", "switch", "checkbox", "radio", "combobox", "tab", "menuitem", "region")
     private val CHOOSABLE = setOf("switch", "checkbox", "radio", "combobox")
@@ -371,6 +392,24 @@ internal object AppGuide {
         else maxOf(GuideMotion.HIGHLIGHT_MS, GuideMotion.NOTE_READ_MS + GuideMotion.NOTE_CHAR_MS * graphemes(note).size)
 
     /**
+     * How long an action's ring stays, with its tag or its note, once the guide
+     * has shown what it was asked to (a highlight's counts from its start). In
+     * a [typed] conversation what it pointed at or highlighted stays on, so it
+     * is still there when the answer is read: that ends — never before
+     * [GuideShows.ms] — with a touch of the person's own, when they open the
+     * chat again or say something new, when the guide shows something else,
+     * and with the element or the conversation. What only said what the guide
+     * was doing ("Tapping Continue") goes as in a call.
+     */
+    fun showsFor(name: String, note: String, typed: Boolean): GuideShows {
+        val shows = name == "page_point" || name == "page_highlight"
+        return GuideShows(
+            if (name == "page_highlight") highlightMs(note) else GuideMotion.REST_MS,
+            if (typed && shows) GuideMotion.STAY_MS else 0L,
+        )
+    }
+
+    /**
      * The line of the ring around an element: [out] beyond it and [line] thick.
      * Where the element ends on the screen, so does its ring: a row as wide as
      * the phone has a whole one, just inside the edges. One that runs off the
@@ -440,6 +479,21 @@ internal object AppGuide {
         val name = oneLine(element)
         val words = doing?.let { DOING_WORDS[it] } ?: return "$guide is pointing at $name"
         return "$guide is ${words.lowercase(Locale.ROOT)} $name"
+    }
+
+    /**
+     * The words above the bar while the guide has the chat folded away: the
+     * agent's latest since the person's last, on one line and without the
+     * marks of their formatting. Null while there are none: the bar alone says
+     * the chat is there.
+     */
+    fun foldedWords(turns: List<GraineChatTurn>): FoldedWords? {
+        for (t in turns.asReversed()) {
+            if (t.role != Role.AGENT || t.restored || t.channel == GraineChatTurn.Channel.VOICE) return null
+            val text = oneLine(ChatRules.markdownText(ChatRules.markdown(t.text, t.live)))
+            if (text.isNotEmpty()) return FoldedWords(text, t.live)
+        }
+        return null
     }
 
     // ── text ────────────────────────────────────────────────────────────────
@@ -889,6 +943,36 @@ internal object AppGuide {
     fun navigatedAnswer(to: String, took: Boolean): AppAnswer =
         if (took) ok(mapOf("to" to to), "Opened ${quote(to)}.") else refused("not_a_page", mapOf("to" to to), "${quote(to)} isn't a screen the app opens.")
 
+    /**
+     * Whether the screen is read back before this answer leaves: a tap ran, or
+     * the router opened a screen — in several steps, when the last one done was
+     * either. Not when the person took over, or the time had run out.
+     */
+    fun readsScreenBack(name: String, r: AppAnswer): Boolean {
+        if (name == "page_click" || name == "page_navigate") return r.status == "ok"
+        val why = r.data["reason"]
+        if (name != "page_steps" || why == "taken_over" || why == "late") return false
+        val last = (r.data["steps"] as? List<*>)?.mapNotNull { it as? Map<*, *> }?.lastOrNull { it["status"] == "ok" } ?: return false
+        return last["action"] == "click" || last["action"] == "navigate"
+    }
+
+    /** How long the screen may be looked at, so long after the request came. */
+    fun screenLookMs(sinceRequestMs: Long): Long = (SCREEN_ANSWER_MS - sinceRequestMs).coerceIn(0L, SCREEN_MOST_MS)
+
+    /**
+     * The answer as it leaves: when the app's screen is another one than the
+     * request found, it says which, by its title when it has one, and names it
+     * in `data.screen`.
+     */
+    fun withScreen(r: AppAnswer, was: AppScreenName?, now: AppScreenName?): AppAnswer {
+        if (now == null || (was != null && was.screen == now.screen && (was.title ?: "") == (now.title ?: ""))) return r
+        val name = oneLine(now.screen)
+        val words = cut(oneLine(now.title ?: "").ifEmpty { name }, ELEMENT_NAME)
+        if (words.isEmpty()) return r
+        val data = LinkedHashMap(r.data).apply { put("screen", cut(name.ifEmpty { words }, ELEMENT_NAME)) }
+        return AppAnswer(r.status, data, "${r.message} The screen is now ${quote(words)}.")
+    }
+
     /** The direction words `page_scroll` takes with no ref. */
     fun scrollDirection(raw: Any?): String? {
         val d = if (raw is String) nameKey(raw) else ""
@@ -944,6 +1028,66 @@ internal object AppGuide {
             .filter { it.scrolls && it.shown && laidOut(it) && overlaps(it.frame!!, view) }
             .sortedWith(compareBy<AppTarget>({ if (up) it.frame!!.y else -(it.frame!!.y + it.frame.height) }, { it.id }))
             .map { it.id }
+    }
+
+    /**
+     * The bar floats over the app, so a list runs on under it, and the agent's
+     * words stand above it ([CLEAR_WORDS]: two lines of them). What the guide is
+     * about to show comes to stand [CLEAR_GAP] clear of both, when its list can go
+     * that far.
+     */
+    const val CLEAR_WORDS = 60.0
+    const val CLEAR_GAP = 24.0
+
+    /** A part of a list's height, on the screen. */
+    private class Part(val low: Double, val high: Double)
+
+    /**
+     * How far the list an element is in has to go on (down is more than 0) for the
+     * element to stand clear of the SDK's own bars, and of the words above them:
+     * into the free part of the list, above a bar or below it, that is nearest and
+     * tall enough; with none, its start goes to the top of the tallest. 0 when no
+     * bar is in its way: it stands clear, or the list would bring it to the same
+     * place without one. [list]: where the list shows, or the whole screen for a
+     * mark that moves its list itself.
+     */
+    fun clearBy(frame: GuideRect, list: GuideRect, bars: List<GuideRect>): Double {
+        val whole = Part(list.y, list.y + list.height)
+        val free = bars
+            .filter { it.x < frame.x + frame.width && frame.x < it.x + it.width }
+            .fold(listOf(whole)) { parts, b ->
+                parts.flatMap { p ->
+                    listOf(Part(p.low, minOf(p.high, b.y - CLEAR_WORDS)), Part(maxOf(p.low, b.y + b.height), p.high))
+                        .filter { it.high > it.low }
+                }
+            }
+        val by = goInto(frame, free)
+        return if (Math.abs(by - goInto(frame, listOf(whole))) < 1) 0.0 else by
+    }
+
+    private fun goInto(frame: GuideRect, parts: List<Part>): Double {
+        val start = frame.y
+        val end = frame.y + frame.height
+        if (parts.isEmpty() || parts.any { start >= it.low && end <= it.high }) return 0.0
+        parts.filter { frame.height + 2 * CLEAR_GAP <= it.high - it.low }
+            .map { if (start - CLEAR_GAP < it.low) start - CLEAR_GAP - it.low else end + CLEAR_GAP - it.high }
+            .minByOrNull { Math.abs(it) }?.let { return it }
+        val tallest = parts.maxByOrNull { it.high - it.low } ?: return 0.0
+        // One that fills it stays as it is.
+        return if (start <= tallest.low && end >= tallest.high) 0.0 else start - CLEAR_GAP - tallest.low
+    }
+
+    /**
+     * A chat beside the app — on a wide screen, its window above the bar or its
+     * panel — stands on what the guide is about to show: the middle of what the
+     * screen has of the element is under it. It folds away then, as a phone's does.
+     */
+    fun chatCovers(frame: GuideRect, view: GuideRect, chat: GuideRect): Boolean {
+        val left = maxOf(frame.x, view.x); val right = minOf(frame.x + frame.width, view.x + view.width)
+        val top = maxOf(frame.y, view.y); val bottom = minOf(frame.y + frame.height, view.y + view.height)
+        if (right <= left || bottom <= top) return false
+        val x = (left + right) / 2; val y = (top + bottom) / 2
+        return x >= chat.x && x <= chat.x + chat.width && y >= chat.y && y <= chat.y + chat.height
     }
 
     fun scrolledAnswer(direction: String?, moved: Boolean): AppAnswer {
@@ -1077,4 +1221,22 @@ internal object AppGuide {
 
     /** `Math.round`: half rounds up, toward +∞, as JavaScript does. */
     private fun jsRound(d: Double): Double = Math.floor(d + 0.5)
+}
+
+/**
+ * The screen at rest, look by look: nothing on its way in, and the same seen
+ * for SCREEN_STILL_MS — or [mostMs] gone.
+ */
+internal class ScreenRest(private val mostMs: Long = AppGuide.SCREEN_MOST_MS) {
+    private var since = 0L
+    private var seen: String? = null
+
+    /** One look, so long after the first: what the agent would see, and whether another screen is still on its way in. */
+    fun look(at: Long, now: String, moving: Boolean): Boolean {
+        if (moving || now != seen) {
+            since = at
+            seen = if (moving) null else now
+        }
+        return at >= mostMs || (!moving && at - since >= AppGuide.SCREEN_STILL_MS)
+    }
 }

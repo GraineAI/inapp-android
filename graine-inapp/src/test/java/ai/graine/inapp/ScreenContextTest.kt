@@ -44,6 +44,28 @@ class ScreenContextTest {
         assertEquals("nothing new, nothing sent", 2, sent.size)
     }
 
+    @Test fun whatMustBeReadNextGoesAtOnceAndOpensTheNextWindow() {
+        // The page guide's answer: the screen it is about goes before it, whatever the window.
+        change(1)
+        sched.advance(100); change(2)
+        throttle.now()
+        assertEquals(listOf(0L, 100L), sent)
+        assertEquals(listOf(1, 2), carried)
+        sched.advance(299)
+        change(3)
+        assertEquals("its own window is open", 2, sent.size)
+        sched.advance(101)
+        assertEquals(listOf(0L, 100L, 500L), sent)
+        assertEquals(listOf(1, 2, 3), carried)
+        // With nothing to say, nothing opens: the next change goes at once.
+        sched.advance(400)
+        nothingToSay = true
+        throttle.now()
+        nothingToSay = false
+        change(4)
+        assertEquals(900L, sent.last())
+    }
+
     @Test fun aScreenThatUpdatesFasterThanTheWindowIsNeverStalled() {
         // A field reported on every keystroke, every 100 ms for two seconds: a restarting debounce sent nothing.
         for (i in 1..20) { change(i); sched.advance(100) }

@@ -203,6 +203,58 @@ class AppGuideContractTest {
         }
     }
 
+    @Test fun whatWasShownStaysAsLongAsTheContractSays() {
+        for (c in cases("motion", "shows")) {
+            val got = AppGuide.showsFor(c.getString("name"), c.getString("note"), c.getBoolean("typed"))
+            same("${c.getString("name")} “${c.getString("note")}” typed=${c.getBoolean("typed")}", c.get("out"),
+                JSONObject().put("ms", got.ms).put("stayMs", got.stayMs))
+        }
+    }
+
+    // ── the chat, folded away ──────────────────────────────────────────────
+
+    @Test fun theFoldedChatsWordsAreTheContracts() {
+        for (c in cases("text", "folded")) {
+            val turns = c.getJSONArray("turns").let { a -> (0 until a.length()).map { a.getJSONObject(it) } }.mapIndexed { i, t ->
+                for (k in t.keys()) assertTrue("a turn says \"$k\", which this test does not read", k in setOf("role", "text", "live", "restored", "channel"))
+                GraineChatTurn("t$i", if (t.getString("role") == "agent") Role.AGENT else Role.CUSTOMER, t.getString("text"), java.util.Date(0),
+                    live = t.optBoolean("live"), restored = t.optBoolean("restored"),
+                    channel = if (t.str("channel") == "voice") GraineChatTurn.Channel.VOICE else GraineChatTurn.Channel.CHAT)
+            }
+            same("folded: ${c.getString("name")}", c.opt("out"), AppGuide.foldedWords(turns)?.let { JSONObject().put("text", it.text).put("live", it.live) })
+        }
+    }
+
+    // ── the screen, read back ──────────────────────────────────────────────
+
+    private fun screenName(o: Any?): AppScreenName? = (nul(o) as? JSONObject)?.let { AppScreenName(it.getString("screen"), it.str("title")) }
+
+    @Test fun theScreenIsReadBackAsTheContractSays() {
+        val c = sec("screen").getJSONObject("constants")
+        val mine = mapOf(
+            "lookMs" to AppGuide.SCREEN_LOOK_MS, "stillMs" to AppGuide.SCREEN_STILL_MS,
+            "mostMs" to AppGuide.SCREEN_MOST_MS, "answerMs" to AppGuide.SCREEN_ANSWER_MS,
+        )
+        assertEquals(mine.keys, c.keys().asSequence().toSet())
+        for ((k, v) in mine) assertEquals(k, c.getLong(k), v)
+        assertTrue("before the conversation answers in its place that it did not finish", AppGuide.SCREEN_ANSWER_MS + 100 <= CallFrames.ACTION_ANSWER_BY_MS)
+        assertTrue("the longest steps still have their screen read back", AppGuide.STEPS_GUARD_MS + AppGuide.SCREEN_STILL_MS <= AppGuide.SCREEN_ANSWER_MS)
+        for (r in cases("screen", "reads")) {
+            val a = answer(r.get("r"))!!
+            assertEquals("${r.getString("name")} $a", r.getBoolean("out"), AppGuide.readsScreenBack(r.getString("name"), a))
+        }
+        for (l in cases("screen", "lookMs")) assertEquals("after ${l.getLong("since")}", l.getLong("out"), AppGuide.screenLookMs(l.getLong("since")))
+        for (r in cases("screen", "rests")) {
+            val rest = ScreenRest(r.optLong("most", AppGuide.SCREEN_MOST_MS))
+            val looks = r.getJSONArray("looks").let { a -> (0 until a.length()).map { a.getJSONObject(it) } }
+            val at = looks.indexOfFirst { rest.look(it.getLong("at"), it.getString("seen"), it.getBoolean("moving")) }
+            assertEquals("at rest: ${r.getString("name")}", r.getInt("out"), at)
+        }
+        for (s in cases("screen", "answers")) {
+            same("the screen named: ${s.getString("name")}", s.get("out"), AppGuide.withScreen(answer(s.get("r"))!!, screenName(s.opt("was")), screenName(s.opt("now"))))
+        }
+    }
+
     // ── text ───────────────────────────────────────────────────────────────
 
     @Test fun textRulesAreTheContracts() {
@@ -468,6 +520,25 @@ class AppGuideContractTest {
         }
     }
 
+    @Test fun whatIsBehindTheBarIsScrolledClearAlike() {
+        val c = sec("actions").getJSONObject("clearConstants")
+        val mine = mapOf("words" to AppGuide.CLEAR_WORDS, "gap" to AppGuide.CLEAR_GAP)
+        assertEquals(mine.keys, c.keys().asSequence().toSet())
+        for ((k, v) in mine) assertEquals(k, c.getDouble(k), v, 0.0)
+        for (o in cases("actions", "clear")) {
+            val bars = o.getJSONArray("bars").let { a -> (0 until a.length()).map { rect(a.get(it))!! } }
+            val got = AppGuide.clearBy(rect(o.opt("frame"))!!, rect(o.opt("list"))!!, bars)
+            assertEquals("${o.opt("frame")} under ${o.opt("bars")}", o.getDouble("out"), got, 0.0011)
+        }
+    }
+
+    @Test fun aChatOnWhatTheGuideShowsIsKnownAlike() {
+        for (o in cases("actions", "chatCovers")) {
+            val got = AppGuide.chatCovers(rect(o.opt("frame"))!!, rect(o.opt("view"))!!, rect(o.opt("chat"))!!)
+            assertEquals("${o.opt("frame")} under ${o.opt("chat")}", o.getBoolean("out"), got)
+        }
+    }
+
     @Test fun aStepLineIsWhatItsAnswerSays() {
         // The lines the vectors were written with are the reference's stepLine: rebuilt here from the same answers.
         val ok = AppGuide.ok(mapOf("ref" to "e1", "name" to "Continue"), "Did Continue.")
@@ -484,17 +555,18 @@ class AppGuideContractTest {
         // A section added to the vectors without a test here fails, rather than passing unread.
         val read = mapOf(
             "motion" to setOf(
-                "constants", "easeInOut", "reaches", "tapSpots", "labels", "labelWordsMs", "notes", "rings", "notePlaces",
+                "constants", "easeInOut", "reaches", "tapSpots", "labels", "labelWordsMs", "notes", "shows", "rings", "notePlaces",
             ),
             // Beside an iPad's pointer: iOS reads these. Nothing on Android flies.
             "pointer" to setOf("constants", "normalizeDegrees", "flights", "tips", "labelOffsets"),
-            "text" to setOf("oneLine", "cut", "nameKey", "typing", "takes", "onOff"),
+            "text" to setOf("oneLine", "cut", "nameKey", "typing", "takes", "onOff", "folded"),
             "snapshot" to setOf("budget", "valueMax", "form", "cases", "costs", "scrolledPercent"),
             "actions" to setOf(
                 "registered", "targets", "finds", "refusals", "notFound", "reads", "readScreen", "chooses", "shows", "chose", "typed", "takenOver",
                 "navigate", "done", "highlighted", "left", "vetoed", "off", "payment", "secret", "navigated", "scrolls", "scrolled",
-                "scrollConstants", "listFirst", "scrollToGo", "scrollers",
+                "scrollConstants", "listFirst", "scrollToGo", "scrollers", "clearConstants", "clear", "chatCovers",
             ),
+            "screen" to setOf("constants", "reads", "lookMs", "rests", "answers"),
             "steps" to setOf("budget", "plans", "costs", "fits", "answers", "leaves"),
         )
         val top = contract.keys().asSequence().filter { it != "//" && it != "version" }.toSortedSet()

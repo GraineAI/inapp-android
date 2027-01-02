@@ -22,6 +22,8 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /*
  * WHAT THE PERSON SEES OF THE GUIDE (contract page-guide/1 §10.4): a ring in
@@ -82,6 +84,7 @@ internal class GuideStage(private val runtime: GuideRuntime) : GuideBuddy {
         l.gone = true
         l.root.removeOnLayoutChangeListener(resized)
         if (l.parent === l.root) l.root.removeView(l) else l.root.overlay.remove(l)
+        runtime.ringMoved()
     }
 
     /** Nothing on this layer shows any more. */
@@ -127,11 +130,12 @@ internal class GuideStage(private val runtime: GuideRuntime) : GuideBuddy {
     override fun show(piece: GuidePiece, doing: String?, then: (GuideOutcome) -> Unit) {
         val e = piece as? GuideEntry ?: return then(GuideOutcome.GONE)
         val g = gen
-        intoView(e) { ok ->
-            if (g != gen) return@intoView
+        // What it reads it never folds a chat for.
+        inSight(e, folds = doing != "read") { ok ->
+            if (g != gen) return@inSight
             val host = e.host()
-            if (!ok || host == null || frameInWindow(e) == null) return@intoView then(GuideOutcome.GONE)
-            val l = layerFor(host) ?: return@intoView then(GuideOutcome.GONE)
+            if (!ok || host == null || frameInWindow(e) == null) return@inSight then(GuideOutcome.GONE)
+            val l = layerFor(host) ?: return@inSight then(GuideOutcome.GONE)
             val reduced = runtime.reducedMotion()
             l.hold(e, AppGuide.labelText(runtime.guideName, doing, e.spec.name), reduced) { place(e, l) }
             say(host, AppGuide.spokenText(runtime.guideName, doing, e.spec.name))
@@ -164,15 +168,15 @@ internal class GuideStage(private val runtime: GuideRuntime) : GuideBuddy {
         tick(0)
     }
 
-    override fun highlight(piece: GuidePiece, note: String, then: (GuideOutcome) -> Unit) {
+    override fun highlight(piece: GuidePiece, note: String, shows: GuideShows, then: (GuideOutcome) -> Unit) {
         val e = piece as? GuideEntry ?: return then(GuideOutcome.GONE)
         val g = gen
-        intoView(e) { ok ->
-            if (g != gen) return@intoView
+        inSight(e) { ok ->
+            if (g != gen) return@inSight
             val host = e.host()
             val l = if (ok && host != null) layerFor(host) else null
-            if (l == null || host == null) return@intoView then(GuideOutcome.GONE)
-            l.ring(e, note, AppGuide.highlightMs(note), runtime.reducedMotion()) { place(e, l) }
+            if (l == null || host == null) return@inSight then(GuideOutcome.GONE)
+            l.ring(e, note, shows, runtime.reducedMotion()) { place(e, l) }
             if (note.isNotEmpty()) say(host, AppGuide.spokenNote(runtime.guideName, note))
             then(GuideOutcome.DONE)
         }
@@ -181,12 +185,28 @@ internal class GuideStage(private val runtime: GuideRuntime) : GuideBuddy {
     override fun bringIntoView(piece: GuidePiece, then: (GuideOutcome) -> Unit) {
         val e = piece as? GuideEntry ?: return then(GuideOutcome.GONE)
         val g = gen
-        intoView(e) { ok -> if (g == gen) then(if (ok) GuideOutcome.DONE else GuideOutcome.GONE) }
+        inSight(e) { ok -> if (g == gen) then(if (ok) GuideOutcome.DONE else GuideOutcome.GONE) }
     }
 
-    override fun rest() {
-        layer?.rest(GuideMotion.REST_MS)
+    override fun rest(shows: GuideShows) {
+        layer?.rest(shows)
     }
+
+    /** The person has seen what stayed on for them to read, or went on: it goes, never before its own time. */
+    fun letGo() {
+        layer?.letGo()
+    }
+
+    /** Where the ring is in [root]'s window (its pixels); null while none shows there. */
+    fun ringIn(root: View): Rect? = layer?.takeIf { it.root === root }?.ringPx()
+
+    /** What stands there changed: the tag and a note look whether their side is still free. */
+    fun chooseAgain() {
+        layer?.chooseAgain()
+    }
+
+    /** The ring came, went or moved. */
+    fun ringMoved() = runtime.ringMoved()
 
     override fun cancel() {
         gen++
@@ -195,29 +215,107 @@ internal class GuideStage(private val runtime: GuideRuntime) : GuideBuddy {
         layer?.stop()
     }
 
-    /** The person's own touch: what the guide was about to do stops, and what it had shown of it goes. */
-    fun personTouched() = runtime.personTouched()
+    /** The person's own touch: what the guide was about to do stops, and what it had shown goes. */
+    fun personTouched() {
+        letGo()
+        runtime.personTouched()
+    }
 
     // ── into view ──────────────────────────────────────────────────────────
+
+    /**
+     * In view, and in sight: a chat beside the app that stands on it there, or
+     * has its keyboard there, folds away as a phone's does, and it comes into
+     * view once more, now clear of where the bar comes to rest.
+     */
+    private fun inSight(e: GuideEntry, folds: Boolean = true, then: (Boolean) -> Unit) = intoView(e) { ok ->
+        if (ok && folds && e.target()?.frame?.let { runtime.uncover(it) } == true) intoView(e, then) else then(ok)
+    }
 
     /**
      * The element brought into view by its scroll view when it is not — one
      * with a way of its own ([GraineGuideTarget.scrollIntoView]) is always
      * asked: only it knows what hides it in a list the SDK can't see — then
-     * given time to come to rest: the same place three times in a row, 50 ms
-     * apart, once it moved, twice when it never did, or a second gone. `then`
-     * with whether it is on the screen and shown.
+     * given time to come to rest. Clear of the bar over its list, too, when
+     * the list can go that far. `then` with whether it is on the screen and
+     * shown.
      */
     private fun intoView(e: GuideEntry, then: (Boolean) -> Unit) {
         val t = e.target() ?: return then(false)
         if (!t.shown) return then(false)
         val own = e.spec.scrollIntoView
+        val v = e.view
+        if (own == null && v != null && pastTheBar(e, v, 1, then)) return
         if (own == null && inView(e)) return then(true)
-        val reduced = runtime.reducedMotion()
-        var last = frameInWindow(e)
-        if (own != null) runCatching { own() } else e.view?.let { v ->
-            runCatching { v.requestRectangleOnScreen(Rect(0, 0, v.width, v.height), reduced) }
+        val from = frameInWindow(e)
+        if (own != null) runCatching { own() } else v?.let {
+            runCatching { it.requestRectangleOnScreen(Rect(0, 0, it.width, it.height), runtime.reducedMotion()) }
         }
+        whenStill(e, from) { if (own != null) goPastTheBar(e, 1, SystemClock.uptimeMillis() + INTO_VIEW_MS, then) else then(e.target()?.shown == true) }
+    }
+
+    /**
+     * The bar floats over where a marked view stands, or over where its list
+     * would bring it: the list itself is moved, by as far as takes the view
+     * clear of the bar ([AppGuide.clearBy]). Asked for the view, a list view
+     * goes no farther than the rows it has made, and others count room of their
+     * own. In a list inside a list the outer one goes on from where the inner
+     * one ends. False when no bar is in the way, or no list of its can go there.
+     */
+    private fun pastTheBar(e: GuideEntry, v: View, go: Int, then: (Boolean) -> Unit): Boolean {
+        val bars = GuideBars.standing(v.rootView)
+        val f = e.target()?.frame
+        if (f == null || bars.isEmpty() || go > LISTS) return false
+        val d = density(v)
+        var p = v.parent as? View
+        while (p != null) {
+            val list = GuideScroll.shown(p)
+            val far = if (list == null) 0.0 else AppGuide.clearBy(f, list, bars)
+            if (list != null && abs(far) >= 1 && p.canScrollVertically(if (far > 0) 1 else -1) && GuideScroll.scrollsItself(p)) {
+                val from = frameInWindow(e)
+                // From the side, in a row that scrolls that way, it comes as ever.
+                val level = ((list.y + list.height / 2 - f.y) * d).roundToInt()
+                runCatching { v.requestRectangleOnScreen(Rect(0, level, v.width, level), runtime.reducedMotion()) }
+                runCatching { GuideScroll.by(p, (far * d).roundToInt(), runtime.reducedMotion()) }
+                whenStill(e, from) { if (!pastTheBar(e, v, go + 1, then)) then(e.target()?.shown == true) }
+                return true
+            }
+            p = p.parent as? View
+        }
+        return false
+    }
+
+    /**
+     * A mark that moves its list itself (Compose's) came to stand behind the
+     * bar: its list goes on, [until] a second has gone. While such a list is on
+     * its own way to the mark it takes no step of ours, and setting off on it,
+     * it cuts ours short: gone less far than asked, it is asked again once the
+     * mark is still. No farther then either: its end.
+     */
+    private fun goPastTheBar(e: GuideEntry, go: Int, until: Long, then: (Boolean) -> Unit) {
+        val f = e.target()?.frame
+        val root = e.host()?.rootView
+        val far = if (f == null || root == null || e.spec.scrollBy == null) 0.0
+        else AppGuide.clearBy(f, GuideScreens.screenRect(GuideBars.comingDown(root)), GuideBars.standing(root))
+        val g = gen
+        var done = false
+        fun once(went: Double?) {
+            if (done) return
+            done = true
+            if (g != gen) return
+            val more = went != null && abs(went) < abs(far) - 1 && (go == 1 || went != 0.0) && go < LISTS
+            if (!more) return then(e.target()?.shown == true)
+            whenStill(e, frameInWindow(e), until - SystemClock.uptimeMillis()) { goPastTheBar(e, go + 1, until, then) }
+        }
+        val left = until - SystemClock.uptimeMillis()
+        if (far == 0.0 || left <= 0) return once(null)
+        later(left) { once(null) }
+        runCatching { e.scrollBy(far) { went -> once(went) } }.onFailure { once(null) }
+    }
+
+    /** Once the element is still: the same place three times in a row, 50 ms apart, once it moved, twice when it never did, or [most] gone. */
+    private fun whenStill(e: GuideEntry, from: GuideRect?, most: Long = INTO_VIEW_MS, then: () -> Unit) {
+        var last = from
         val g = gen
         var moved = false
         var still = 0
@@ -233,7 +331,7 @@ internal class GuideStage(private val runtime: GuideRuntime) : GuideBuddy {
                 moved = true
                 still = 0
             }
-            if (still >= (if (moved) 3 else 2) || waited >= INTO_VIEW_MS) return then(e.target()?.shown == true)
+            if (still >= (if (moved) 3 else 2) || waited >= most) return then()
             later(SETTLE_TICK_MS) { look() }
         }
         later(SETTLE_TICK_MS) { look() }
@@ -251,7 +349,7 @@ internal class GuideStage(private val runtime: GuideRuntime) : GuideBuddy {
             if (!r.contains(at.x + minOf(v.width / 2, inset), at.y + v.height / 2)) return false
         }
         val f = e.target()?.frame ?: return false
-        val s = GuideScreens.screenRect()
+        val s = GuideScreens.screenRect(GuideBars.comingDown(e.host()?.rootView))
         val cy = f.y + f.height / 2
         val cx = f.x + minOf(f.width / 2, NEAR_START)
         return cy >= s.y + GuideMotion.EDGE && cy <= s.y + s.height - GuideMotion.EDGE && cx >= s.x && cx <= s.x + s.width
@@ -265,8 +363,15 @@ internal class GuideStage(private val runtime: GuideRuntime) : GuideBuddy {
     companion object {
         const val INTO_VIEW_MS = 1_000L
         const val SETTLE_TICK_MS = 50L
+        /** Lists inside one another that are moved for one element. */
+        const val LISTS = 3
         /** A wide element is in view when this much of its start is. */
         const val NEAR_START = 96.0
+
+        /** What is left of a control's place above and under a card across it. */
+        fun without(card: Rect, r: Rect): List<Rect> =
+            if (!Rect.intersects(card, r)) listOf(r)
+            else listOf(Rect(r.left, r.top, r.right, card.top), Rect(r.left, card.bottom, r.right, r.bottom)).filter { it.bottom > it.top }
 
         /** One of the SDK's own views: the guide's own controls, and never part of what the guide reads or scrolls. */
         fun isSdkView(v: View): Boolean =
@@ -311,6 +416,8 @@ internal class GuideLayer(context: Context, private val stage: GuideStage, val r
     private var place: () -> GuideRect? = { null }
     /** Until when a highlight keeps the ring. */
     private var ringUntil = 0L
+    /** Until when a typed conversation keeps what was pointed at or highlighted, with its tag or note: 0 once it may go ([letGo]). */
+    private var stays = 0L
     private var ringReach: Reach? = null
     private var ringFade: Fade? = null
     /** Its line as it is drawn (window dp), and how much of it shows; null while none does. */
@@ -345,6 +452,8 @@ internal class GuideLayer(context: Context, private val stage: GuideStage, val r
     private var cardFor = 0
     private var cardIs = GuideSize(0.0, 0.0)
     private var cardSide = -1
+    /** What stands round them changed since they were last placed. */
+    private var again = false
     private var cardSince = 0L
     /** Where its card stands (window dp); null while it doesn't show. */
     var cardAt: GuideRect? = null
@@ -408,6 +517,7 @@ internal class GuideLayer(context: Context, private val stage: GuideStage, val r
         if (ringed !== e || !tagged) tagSide = -1
         tagged = true
         tagFade = null
+        stays = 0
         // Never longer than several steps may take: [rest] ends it.
         tagUntil = now + AppGuide.STEPS_GUARD_MS
         write(said, now, reduced, pops = was == null)
@@ -415,15 +525,16 @@ internal class GuideLayer(context: Context, private val stage: GuideStage, val r
     }
 
     /**
-     * A ring around the element, keeping to it as it moves, for [ms] from now,
-     * [note] beside it ("" for none). Around this very element already, it
-     * stays on, as long as either asked for. Around another, that one's goes,
-     * with its tag.
+     * A ring around the element, keeping to it as it moves, for as long as
+     * [shows] says from now, [note] beside it ("" for none). Around this very
+     * element already, it stays on, as long as either asked for. Around
+     * another, that one's goes, with its tag.
      */
-    fun ring(e: GuideEntry, note: String, ms: Long, reduced: Boolean, place: () -> GuideRect?) {
+    fun ring(e: GuideEntry, note: String, shows: GuideShows, reduced: Boolean, place: () -> GuideRect?) {
         val now = SystemClock.uptimeMillis()
-        if (ringed !== e) tagOff(now)
-        circle(e, note, ms, now, reduced, place)
+        if (ringed !== e) { tagOff(now); stays = 0 }
+        stays = maxOf(stays, now + shows.stayMs)
+        circle(e, note, shows.ms, now, reduced, place)
     }
 
     /** A tap: a spot spreads in the element. */
@@ -433,14 +544,40 @@ internal class GuideLayer(context: Context, private val stage: GuideStage, val r
         go()
     }
 
-    /** What it holds rests for [ms], then fades. */
-    fun rest(ms: Long) {
-        if (tagged) tagUntil = SystemClock.uptimeMillis() + ms
+    /** What it holds rests for as long as [shows] says, then fades. */
+    fun rest(shows: GuideShows) {
+        if (!tagged) return
+        val now = SystemClock.uptimeMillis()
+        tagUntil = now + shows.ms
+        stays = maxOf(stays, now + shows.stayMs)
+    }
+
+    /** What stayed on may go: at once, or when its own time is over. */
+    fun letGo() {
+        stays = 0
+    }
+
+    /** The guide's own controls took another size or place: the tag and a note look whether their side is still free. */
+    fun chooseAgain() {
+        again = true
+    }
+
+    /** The side it stands on, unless something came to stand there: it chooses then. */
+    private fun side(on: Int, f: GuideRect, size: GuideSize, view: GuideSize): Int {
+        if (!again || on < 0) return on
+        val at = AppGuide.notePlace(f, size, view, on) { emptyList() }
+        val there = GuideRect(at.x, at.y, size.width, size.height)
+        return if (taken(view).any { AppGuide.overlaps(it, there) }) -1 else on
+    }
+
+    /** The ring as it is drawn, in the window's pixels; null while none shows. */
+    fun ringPx(): Rect? = ringAt?.let { at ->
+        Rect(Math.floor(at.x * d).toInt(), Math.floor(at.y * d).toInt(), Math.ceil((at.x + at.width) * d).toInt(), Math.ceil((at.y + at.height) * d).toInt())
     }
 
     /** The guide won't do what it was about to: the tag and the tap go now. A highlight keeps to its own time. */
     fun stop() {
-        rest(0)
+        if (tagged) tagUntil = SystemClock.uptimeMillis()
         spotAt = null
         invalidate()
     }
@@ -506,9 +643,15 @@ internal class GuideLayer(context: Context, private val stage: GuideStage, val r
 
     /** Everything on it, where and as it is now. */
     private fun step(now: Long) {
-        if (tagged && now >= tagUntil) tagOff(now)
+        val was = ringAt
+        advance(now)
+        if (ringAt != was) stage.ringMoved()
+    }
+
+    private fun advance(now: Long) {
+        if (tagged && now >= maxOf(tagUntil, stays)) tagOff(now)
         if (ringed != null) {
-            val f = if (tagged || now < ringUntil) place() else null
+            val f = if (tagged || now < maxOf(ringUntil, stays)) place() else null
             if (f == null) ringOff(now) else follow(f, now)
         }
         ringFade?.let { fade ->
@@ -538,8 +681,12 @@ internal class GuideLayer(context: Context, private val stage: GuideStage, val r
         }
         ringAt = at
         val inSight = AppGuide.overlaps(f, GuideRect(0.0, 0.0, view.width, view.height))
+        // While the chat folds away, and the bar comes down with its keyboard, they keep the side they have, and look once.
+        val later = GuideBars.folding(root)
+        if (later) again = false
         if (tagged) placeTag(f, view, inSight, now)
         placeNote(f, view, inSight, now)
+        again = later
     }
 
     /** The tag beside its element, clear of a note already there; while that is scrolled off the screen it doesn't show. */
@@ -549,7 +696,7 @@ internal class GuideLayer(context: Context, private val stage: GuideStage, val r
             tagGoes = null
             return
         }
-        val to = AppGuide.notePlace(f, tagIs, view, tagSide) { taken(view) + listOfNotNull(cardAt) }
+        val to = AppGuide.notePlace(f, tagIs, view, side(tagSide, f, tagIs, view)) { taken(view) + listOfNotNull(cardAt) }
         tagSide = to.side
         val there = GuideRect(to.x, to.y, tagIs.width, tagIs.height)
         tagGoes = there
@@ -569,7 +716,7 @@ internal class GuideLayer(context: Context, private val stage: GuideStage, val r
         }
         if (cardAt == null) cardSince = now
         layCard()
-        val at = AppGuide.notePlace(f, cardIs, view, cardSide) { taken(view) + listOfNotNull(tagGoes.takeIf { tagged }) }
+        val at = AppGuide.notePlace(f, cardIs, view, side(cardSide, f, cardIs, view)) { taken(view) + listOfNotNull(tagGoes.takeIf { tagged }) }
         cardSide = at.side
         cardAt = GuideRect(at.x, at.y, cardIs.width, cardIs.height)
     }
@@ -619,7 +766,7 @@ internal class GuideLayer(context: Context, private val stage: GuideStage, val r
      */
     private fun taken(view: GuideSize): List<GuideRect> {
         val out = ArrayList<GuideRect>()
-        ownControls { r -> out.add(GuideRect(r.left / d.toDouble(), r.top / d.toDouble(), r.width() / d.toDouble(), r.height() / d.toDouble())); false }
+        ownControls(toStandBeside = true) { r -> out.add(GuideRect(r.left / d.toDouble(), r.top / d.toDouble(), r.width() / d.toDouble(), r.height() / d.toDouble())); false }
         val bars = edges()
         out.add(GuideRect(0.0, 0.0, view.width, bars[1]))
         out.add(GuideRect(0.0, view.height - bars[3], view.width, bars[3]))
@@ -628,15 +775,18 @@ internal class GuideLayer(context: Context, private val stage: GuideStage, val r
         return out.filter { it.width > 0 && it.height > 0 }
     }
 
-    /** The window's own edges in dp — left, top, right, bottom: its bars, a cutout, the keyboard. */
+    /** The window's own edges in dp — left, top, right, bottom: its bars, a cutout, the keyboard unless it is leaving. */
     @Suppress("DEPRECATION")
     private fun edges(): DoubleArray {
         val insets = rootWindowInsets ?: return DoubleArray(4)
+        val leaves = GuideBars.comingDown(root)
         val px = if (Build.VERSION.SDK_INT >= 30) {
-            val i = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
+            val keyboard = if (leaves) 0 else WindowInsets.Type.ime()
+            val i = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or keyboard)
             intArrayOf(i.left, i.top, i.right, i.bottom)
         } else {
-            intArrayOf(insets.systemWindowInsetLeft, insets.systemWindowInsetTop, insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
+            val below = if (leaves) insets.stableInsetBottom else insets.systemWindowInsetBottom
+            intArrayOf(insets.systemWindowInsetLeft, insets.systemWindowInsetTop, insets.systemWindowInsetRight, below)
         }
         return DoubleArray(4) { px[it] / d.toDouble() }
     }
@@ -657,16 +807,28 @@ internal class GuideLayer(context: Context, private val stage: GuideStage, val r
         return hit
     }
 
-    /** The guide's own controls in this window, each by where it is (window pixels), until [each] answers true. */
-    private fun ownControls(each: (Rect) -> Boolean) {
+    /**
+     * The guide's own controls in this window, each by where it is (window pixels), until [each] answers true. A bar's
+     * card that gives way is none of them: its place is the app's again. For what is [toStandBeside] them, a bar whose
+     * chat folds away counts where it will be, too, and the chat no more: the side chosen now is right then. Not asked
+     * of the window's own root: a screen the SDK's chat screen covers is invisible until that has gone.
+     */
+    private fun ownControls(toStandBeside: Boolean = false, each: (Rect) -> Boolean) {
         var stop = false
         var seen = 0
         val at = IntArray(2)
         fun walk(v: View) {
-            if (stop || seen++ > 2_000 || v === this || v.visibility != View.VISIBLE) return
+            if (stop || seen++ > 2_000 || v === this || (v !== root && v.visibility != View.VISIBLE)) return
             if (v !is GuideLayer && GuideStage.isSdkView(v)) {
+                val bar = v as? GraineAgentBarView
+                if (toStandBeside && bar != null && bar.guideFolds()) {
+                    stop = bar.guideOnItsWay(ringPx()).any(each)
+                    return
+                }
                 v.getLocationInWindow(at)
-                stop = each(Rect(at[0], at[1], at[0] + v.width, at[1] + v.height))
+                val whole = Rect(at[0], at[1], at[0] + v.width, at[1] + v.height)
+                val away = bar?.guideGivenWay()
+                stop = if (away == null) each(whole) else GuideStage.without(away, whole).any(each)
                 return
             }
             if (v is ViewGroup) for (i in 0 until v.childCount) walk(v.getChildAt(i))

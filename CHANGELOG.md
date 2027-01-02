@@ -1,3 +1,26 @@
+## 0.16.4
+
+- **In a typed chat, the guide's answer stays in sight.** The ring stays on what the agent points at until the person
+  touches the screen, writes again or is shown something else, for up to 30 seconds. While the chat is folded back to the
+  bar, the agent's words stand on a card above it. A tap on the card brings the chat back, and the card gives way when it
+  would cover what is ringed.
+- **After a tap, the agent is told which screen opened.** The guide waits for the next screen to be there and sends what
+  it shows before the agent speaks again, so your agent says something is in the basket when the basket shows it. Call
+  `setScreen` with a title on each of your screens, and the agent hears that name too.
+- **What the guide shows comes out from behind the voice bar.** When your list runs on under the bar, or under the agent's
+  words above it, the guide scrolls the element clear of both before it rings it.
+- **The chat steps aside when it is in the way, whatever its size.** The small window above the bar now folds back to the
+  bar too while the guide shows something, as a sheet and a full screen did. On a tablet, a chat that fills the screen
+  folds the same way, and one that stands beside your app folds only when it, or the keyboard, covers what the guide is
+  about to show.
+- **Fixed: the guide's first action works with a big chat open.** With the chat as a sheet or a full screen, the first
+  thing the guide did after a message was refused, and the person had to ask again.
+- **Fixed: the keyboard closes with the chat.** When the chat closed, was hidden, or stepped aside for the guide, the
+  keyboard could stay open over your app. A text field of your own that the person is typing in keeps its keyboard.
+- **Fixed: the voice bar no longer rises twice above the keyboard** in an app that moves its own screen above it, with
+  `imePadding()` or a root that fits the system windows.
+- There is nothing to change in your app. Update `inapp-android-rtc` beside `inapp-android`, both to 0.16.4.
+
 ## 0.16.3
 
 - **An app with two agents no longer closes by itself on a first launch.** When two agents used the same typeface and

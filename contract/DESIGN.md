@@ -254,7 +254,11 @@ colour in it is already checked against what it sits on.
     panel: a website covers the page only when it is narrower than 640 px
     (100vw × 100dvh). An app on a tablet that asks for the whole screen gets
     it.
-  - Every size: the composer stays above the keyboard; the thread, components,
+  - A sheet, a panel and a screen are drawn over the app's whole window,
+    however small the place the app gives the bar.
+  - Every size: the composer stays above the keyboard, and the keyboard leaves
+    with the chat — closed, hidden, or folded away by the page guide — unless
+    a field of the app's own is being typed in by then; the thread, components,
     starters, upcoming calls and an earlier conversation are drawn the same;
     moving between the call and the chat keeps the size; closing a sheet, a
     panel or a screen does what the chevron does (back to the call where the

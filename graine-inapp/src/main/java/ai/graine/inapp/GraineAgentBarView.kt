@@ -9,6 +9,7 @@ import android.graphics.Outline
 import android.graphics.Rect
 import android.graphics.drawable.Drawable
 import android.os.Build
+import android.os.SystemClock
 import android.text.TextUtils
 import android.util.AttributeSet
 import android.util.TypedValue
@@ -19,6 +20,7 @@ import android.view.ViewOutlineProvider
 import android.view.ViewTreeObserver
 import android.view.WindowInsets
 import android.view.WindowInsetsAnimation
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -70,7 +72,8 @@ import org.json.JSONObject
  *    taps). Restore a saved spot with [placementOffset]; hear about a new one
  *    in [onPlacementChange] and persist it — the SDK has no storage of its own.
  *  - The KEYBOARD never covers it: it rises by the keyboard's height minus
- *    whatever the window already shrank ([KeyboardLift.liftFor]), so it is
+ *    whatever the app has done already, a window that shrank or a screen moved
+ *    up ([KeyboardLift.liftFor]), so it is
  *    right under adjustResize, adjustPan and edge-to-edge alike.
  *  - [onClose] hears the end button when there is no call to end (and after a
  *    hang-up): hide the bar there, or go back to your launcher.
@@ -132,7 +135,7 @@ class GraineAgentBarView @JvmOverloads constructor(
     /** The customer let go somewhere new. Persist the value and hand it back to [placementOffset]. */
     var onPlacementChange: ((bottomOffset: Int) -> Unit)? = null
 
-    /** Rise above the soft keyboard. On by default; turn off only if your layout already does. */
+    /** Rise above the soft keyboard, by as much as the app's layout has not already done. On by default. */
     var keyboardAware: Boolean = true
         set(v) { field = v; updateKeyboard() }
 
@@ -247,6 +250,10 @@ class GraineAgentBarView @JvmOverloads constructor(
      * bar says it is still there, and one tap on its words brings it back.
      */
     private var guideAside = false
+    /** The agent's words of that chat, on the card above the bar while it is folded away; null when they aren't shown. */
+    private var folded: FoldedWords? = null
+    /** The words a screen reader has heard of it: an answer is said once, when it is whole. */
+    private var foldedSaid: String? = null
     /** The app's opens of the chat ([GraineChat.open]) this bar has seen: a new one moves it to the chat. */
     private var seenOpens = 0
     /** That full-screen chat was closed: do what the chevron does. */
@@ -283,6 +290,13 @@ class GraineAgentBarView @JvmOverloads constructor(
         orientation = VERTICAL
         visibility = GONE
         Ui.holdsTouches(this)
+        // With the folded chat's words on it, a tap shows the chat: said as what it does.
+        accessibilityDelegate = object : View.AccessibilityDelegate() {
+            override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
+                super.onInitializeAccessibilityNodeInfo(host, info)
+                if (folded != null) info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, "show the chat"))
+            }
+        }
         addView(captionBar, Ui.matchWidth())
         addView(captionBody, Ui.matchWidth())
     }
@@ -350,6 +364,9 @@ class GraineAgentBarView @JvmOverloads constructor(
         super.onLayout(changed, l, t, r, b)
         // The bar moves down this view when a caption or a component appears above it: the shadow follows.
         invalidateOutline()
+        // What the page guide says beside an element keeps clear of this bar as it is now, and the card of what it shows.
+        if (changed) graine.guide?.barMoved()
+        guideMakeWay()
     }
 
     override fun onAttachedToWindow() {
@@ -364,7 +381,12 @@ class GraineAgentBarView @JvmOverloads constructor(
         unwatch = graine.onDesignChange { applyLook() }
         unwatchCaptions = voice.onCaptionsChange(captionsWatcher)
         viewTreeObserver.addOnGlobalLayoutListener(layoutWatcher)
-        setOnApplyWindowInsetsListener { v, insets -> post { updateKeyboard() }; v.onApplyWindowInsets(insets) }
+        viewTreeObserver.addOnPreDrawListener(placeWatcher)
+        setOnApplyWindowInsetsListener { v, insets ->
+            // Android 11 can announce a keyboard's animation and never start it: by now it has started, or there is none.
+            post { if (!keyboardMoves) movingKeyboard = null; updateKeyboard() }
+            v.onApplyWindowInsets(insets)
+        }
         if (Build.VERSION.SDK_INT >= 30) setWindowInsetsAnimationCallback(ImeAnimation())
         applyLook()
     }
@@ -383,6 +405,10 @@ class GraineAgentBarView @JvmOverloads constructor(
         unwatchCaptions?.invoke()
         unwatchCaptions = null
         viewTreeObserver.removeOnGlobalLayoutListener(layoutWatcher)
+        viewTreeObserver.removeOnPreDrawListener(placeWatcher)
+        movingKeyboard = null
+        keyboardMoves = false
+        place.forget()
         setOnApplyWindowInsetsListener(null)
         if (Build.VERSION.SDK_INT >= 30) setWindowInsetsAnimationCallback(null)
         super.onDetachedFromWindow()
@@ -596,6 +622,8 @@ class GraineAgentBarView @JvmOverloads constructor(
             if (g.opens != seenOpens) {
                 seenOpens = g.opens
                 if (surfaces()?.allowed?.contains("chat") == true) chosenSurface = "chat"
+                // Folded away by the page guide, it is asked for again: as a tap on the bar's words brings it back.
+                if (guideAside) { guideAside = false; graine.guide?.personReopened() }
             }
         }
         val s = surfaces()
@@ -723,7 +751,7 @@ class GraineAgentBarView @JvmOverloads constructor(
                 chatSlot.addView(cw, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
             }
             w.render(t, l.accent, l.onAccent, l.name, l.hostImage, l.logoUrl, l.logoPlate, source.messages, source.online,
-                replying = source.typing, failed = source.failed, keyboardUp = imeLiftPx > 0, loader = l.loader, loaderColor = l.loaderColor,
+                replying = source.typing, failed = source.failed, keyboardUp = keyboardUp, loader = l.loader, loaderColor = l.loaderColor,
                 upcoming = (source as? GraineChat)?.upcomingRows() ?: emptyList(), callName = graine.schedulingRules.callName ?: l.name,
                 bookable = source is GraineChat && graine.bookingAvailable,
                 extras = ChatExtras.of(source, canCall = canSwitch))
@@ -736,17 +764,129 @@ class GraineAgentBarView @JvmOverloads constructor(
         // The chat connects while this bar shows it, and only then (folded away, the guide holds it a while).
         showChat(inChat && isAttachedToWindow && isShown && !aside)
 
+        // Folded away by the page guide, the chat's answer is read on the card instead, while the chat is kept.
+        showFolded(if (aside && source?.online == true) AppGuide.foldedWords(source.messages) else null)
         // The voice's captions switch (CC) can hide the card; what is said is kept either way.
-        val showCaption = !inChat && voice.connected && voice.captionsOn && !lastCaption.isNullOrBlank()
-        captionText.text = lastCaption
+        val showCaption = folded != null || (!inChat && voice.connected && voice.captionsOn && !lastCaption.isNullOrBlank())
+        captionText.text = folded?.text ?: lastCaption
         // Still arriving: the words at 75%, the card itself solid.
-        captionText.alpha = if (captionLive) VoiceBar.LIVE_ALPHA else 1f
+        captionText.alpha = if (folded?.live ?: captionLive) VoiceBar.LIVE_ALPHA else 1f
         // WHO is saying it: captions carry both sides, and an unlabelled line reads as the agent talking to itself.
-        captionYou.visibility = if (captionRole == Role.CUSTOMER) VISIBLE else GONE
-        caption.visibility = if (showCaption) VISIBLE else GONE
-        // It rises in over the design's duration; with no motion, it is simply there.
-        if (showCaption && !captionShown) Themed.enter(caption, t, px(VoiceBar.RISE).toFloat())
-        captionShown = showCaption
+        captionYou.visibility = if (folded == null && captionRole == Role.CUSTOMER) VISIBLE else GONE
+        when {
+            !showCaption -> { caption.visibility = GONE; captionShown = false }
+            // Where it will stand is known once it is laid out: it comes in then, unless it would cover what the guide shows.
+            folded != null -> if (caption.visibility == GONE) { caption.visibility = INVISIBLE; captionShown = false }
+            else -> showCaptionCard(true)
+        }
+    }
+
+    /** The caption card is there, or gives way with its place kept. It rises in over the design's duration; with no motion, it is simply there. */
+    private fun showCaptionCard(on: Boolean) {
+        caption.visibility = if (on) VISIBLE else INVISIBLE
+        if (on && !captionShown) Themed.enter(caption, look.t, px(VoiceBar.RISE).toFloat())
+        captionShown = on
+    }
+
+    /** The card carries the folded chat's words, or a call's captions again: then a tap on it opens nothing. */
+    private fun showFolded(words: FoldedWords?) {
+        val was = folded
+        folded = words
+        if (words == null) foldedSaid = null
+        if ((was == null) != (words == null)) {
+            if (words != null) {
+                caption.setOnTouchListener(null)
+                caption.setOnClickListener { guideBringBack() }
+            } else {
+                caption.setOnClickListener(null)
+                caption.isClickable = false
+                Ui.holdsTouches(caption)
+            }
+        }
+        // Once it is whole, politely, as what the guide shows is.
+        if (words != null && !words.live && words.text != foldedSaid) {
+            foldedSaid = words.text
+            announceForAccessibility(words.text)
+        }
+    }
+
+    /**
+     * The card with the folded chat's words never stands on what the guide
+     * shows: while it would, or while it comes down over it with the keyboard,
+     * it gives way. Asked as the bar is laid out or moves, and as the ring does.
+     */
+    internal fun guideMakeWay() {
+        if (folded == null || caption.visibility == GONE || caption.height <= 0) return
+        val ring = graine.guide?.ringIn(rootView)
+        val covers = ring != null && Rect.intersects(ring, cardPlace().apply { bottom += guideDownPx() })
+        if (covers != captionShown) return
+        showCaptionCard(!covers)
+        // Its place is the app's while it gives way: the guide's tag and note look whether their side is still free.
+        graine.guide?.barMoved()
+    }
+
+    /** Where the card stands in this window, not where its way in has it now. */
+    private fun cardPlace(): Rect {
+        val at = IntArray(2)
+        caption.getLocationInWindow(at)
+        val top = at[1] - caption.translationY.toInt()
+        return Rect(at[0], top, at[0] + caption.width, top + caption.height)
+    }
+
+    /** The card's place while it gives way: the app's again, for what is ringed there and for a touch on it. Null while it shows. */
+    internal fun guideGivenWay(): Rect? =
+        if (folded != null && caption.visibility == INVISIBLE && caption.height > 0) cardPlace() else null
+
+    /**
+     * What of it stands over the app while the guide shows something, on the
+     * screen, in dp: the bar, under what stays up above it — a component the
+     * agent drew, and the chat where the window is wide enough to keep it. One
+     * folded a moment ago is still laid out there: it doesn't count, and where
+     * its keyboard leaves with it the bar counts where it comes to rest.
+     */
+    internal fun guideStands(): GuideRect {
+        val at = IntArray(2)
+        bar.getLocationOnScreen(at)
+        val above = (if (widgetView.visibility == VISIBLE) widgetView.height else 0) +
+            (if (chatSlot.visibility == VISIBLE) chatSlot.height + px(VoiceBar.STACK_GAP) else 0)
+        val d = resources.displayMetrics.density.toDouble()
+        return GuideRect(at[0] / d, (at[1] - above + guideDownPx()) / d, bar.width / d, (bar.height + above) / d)
+    }
+
+    /** The chat is folding away: as long as that takes, and the bar to come down with the chat's keyboard. */
+    internal fun guideFolds(): Boolean = guideAside && (sinceFold() < GuideAside.FOLDS_MS || guideComesDown())
+
+    /** The keyboard that was up in the chat leaves with it, and the bar is on its way down — unless a field of the app's own has it now. */
+    internal fun guideComesDown(): Boolean {
+        if (!guideAside || !keyboardLeaves) return false
+        val since = sinceFold()
+        return since < GuideAside.FOLDS_MS || (since < GuideAside.COMES_DOWN_MS &&
+            (keyboardHeightPx() > 0 || wayDownPx() > 1) && rootView?.findFocus()?.onCheckIsTextEditor() != true)
+    }
+
+    private fun sinceFold(): Long = SystemClock.uptimeMillis() - foldedAt
+
+    /** How far up the keyboard has it. */
+    private fun wayDownPx(): Float = maxOf(0f, raisedPx - translationY - offsetDp * density)
+
+    /** How far it still has to come down then. */
+    private fun guideDownPx(): Int = if (guideComesDown()) Math.round(wayDownPx()) else 0
+
+    /**
+     * What is taken then, in the window's pixels: the bar, under a component
+     * the agent drew, where it is and where it comes to rest, and the room there
+     * for the answer's words, unless what is [ringed] has that.
+     */
+    internal fun guideOnItsWay(ringed: Rect?): List<Rect> {
+        val at = IntArray(2)
+        bar.getLocationInWindow(at)
+        val above = if (widgetView.visibility == VISIBLE) widgetView.height else 0
+        val now = Rect(at[0], at[1] - above, at[0] + bar.width, at[1] + bar.height)
+        val down = guideDownPx()
+        val words = Rect(now.left, at[1] + down - px(AppGuide.CLEAR_WORDS), now.right, at[1] + down)
+        val out = arrayListOf(now, Rect(now).apply { offset(0, down) })
+        if (ringed == null || !Rect.intersects(ringed, words)) out.add(words)
+        return out
     }
 
     private fun pressMic() {
@@ -876,9 +1016,38 @@ class GraineAgentBarView @JvmOverloads constructor(
 
     // ── the page guide (contract page-guide/1 §10.4) ─────────────────────────
 
-    /** This bar's chat covers the app: a phone's sheet, or the full screen it opened. A tablet's panel sits beside it. */
+    /**
+     * This bar's chat covers what the guide would show: the full screen it
+     * opened, a phone's sheet, or on a phone the window above the bar. On a
+     * tablet a panel, and that window, stand beside it ([guideChat]).
+     */
     internal fun guideCovers(): Boolean = !guideAside && (screenOpen ||
-        bigChat?.let { it.isShowing && it.presentation == ChatWindowLayout.Presentation.SHEET } == true)
+        bigChat?.let { it.isShowing && it.presentation == ChatWindowLayout.Presentation.SHEET } == true ||
+        (chatShown && GuideAside.onPhone(resources.displayMetrics.let { it.widthPixels / it.density })))
+
+    /** Its chat beside the app: the window above the bar, or a panel. Null without one, and once it folds away. */
+    private fun chatBeside(): View? =
+        if (guideAside) null else (bigChat?.takeIf { it.isShowing }?.chat ?: chatSlot.takeIf { chatShown && it.visibility == VISIBLE })?.takeIf { it.width > 0 && it.height > 0 }
+
+    /** Where that chat stands, on the screen in dp. */
+    internal fun guideChat(): GuideRect? {
+        val chat = chatBeside() ?: return null
+        val at = IntArray(2)
+        chat.getLocationOnScreen(at)
+        val d = resources.displayMetrics.density.toDouble()
+        return GuideRect(at[0] / d, at[1] / d, chat.width / d, chat.height / d)
+    }
+
+    /** The keyboard while the person types in that chat, on the screen in dp: over the app with it, and gone with it. */
+    internal fun guideKeyboard(): GuideRect? {
+        val root = rootView ?: return null
+        if (chatBeside()?.hasFocus() != true || keyboardHeightPx() <= 0) return null
+        val at = IntArray(2)
+        root.getLocationOnScreen(at)
+        val d = resources.displayMetrics.density.toDouble()
+        val top = minOf(keyboardTopPx(), root.height)
+        return GuideRect(at[0] / d, (at[1] + top) / d, root.width / d, (root.height - top) / d)
+    }
 
     /** A sheet, a panel or this bar's full-screen chat is over the app. */
     internal fun guideSheetShowing(): Boolean = bigChat?.isShowing == true || screenOpen
@@ -889,6 +1058,9 @@ class GraineAgentBarView @JvmOverloads constructor(
     /** Fold the chat back to the bar: the conversation is kept, the bar says it is still there. */
     internal fun guideStepAside() {
         if (guideAside) return
+        // Up while a chat is over the app in a window of its own, the keyboard is that chat's.
+        keyboardLeaves = guideSheetShowing() || (chatSlot.hasFocus() && keyboardHeightPx() > 0)
+        foldedAt = SystemClock.uptimeMillis()
         guideAside = true
         if (screenOpen) {
             // Its close then finds nothing left to do (screenOpen is already false).
@@ -910,6 +1082,11 @@ class GraineAgentBarView @JvmOverloads constructor(
     private var offsetDp = 0
     private var pendingRestore: Int? = null
     private var imeLiftPx = 0
+    /** How much of the keyboard's height the app's own layout has the bar up. */
+    private var raisedPx = 0
+    /** When the guide folded the chat away last, and whether a keyboard that was up leaves with it. */
+    private var foldedAt = 0L
+    private var keyboardLeaves = false
     private var downX = 0f
     private var downY = 0f
     private var dragging = false
@@ -1010,6 +1187,34 @@ class GraineAgentBarView @JvmOverloads constructor(
     private var tallestContent = 0
     private var measuredWidth0 = 0
     private var baselineCovered = Int.MAX_VALUE
+    /** The keyboard is up, or on its way up: the chat's messages give way to it. */
+    private var keyboardUp = false
+    /** Its height this moment while it moves (Android 11+): the platform already reports where it will end. */
+    private var movingKeyboard: Int? = null
+    private var keyboardMoves = false
+    private val place = PlaceRise()
+    private var placeSeen = 0
+    /** Where it was drawn last: the keyboard and a drag move it without laying it out. */
+    private var stood = 0
+    private val spot = IntArray(2)
+
+    /** The lower edge of where the layout puts it, in the window: its own translation excluded. */
+    private fun placeBottom(): Int {
+        getLocationInWindow(spot)
+        return Math.round(spot[1] - translationY + height)
+    }
+
+    /** An app's layout can move this bar without laying it out again: Compose does, with the keyboard, frame by frame. */
+    private val placeWatcher = ViewTreeObserver.OnPreDrawListener {
+        if (isLaidOut && Math.abs(placeBottom() - placeSeen) > 1) updateKeyboard()
+        val stands = Math.round(placeBottom() + translationY)
+        if (stands != stood) {
+            stood = stands
+            graine.guide?.barMoved()
+            guideMakeWay()
+        }
+        true
+    }
 
     private val layoutWatcher = ViewTreeObserver.OnGlobalLayoutListener {
         updateKeyboard()
@@ -1051,18 +1256,44 @@ class GraineAgentBarView @JvmOverloads constructor(
             measuredWidth0 = content.width
             tallestContent = 0
             baselineCovered = Int.MAX_VALUE
+            place.forget()
         }
         tallestContent = maxOf(tallestContent, content.height)
         return tallestContent - content.height
     }
 
-    private fun updateKeyboard(from: WindowInsets? = null) {
+    /** Where its upper edge ends up, in the window. */
+    @Suppress("DEPRECATION")
+    private fun keyboardTopPx(): Int {
+        val root = rootView ?: return Int.MAX_VALUE
+        if (Build.VERSION.SDK_INT >= 30) return root.height - (root.rootWindowInsets?.getInsets(WindowInsets.Type.ime())?.bottom ?: 0)
+        val r = Rect()
+        root.getWindowVisibleDisplayFrame(r)
+        root.getLocationOnScreen(spot)
+        return r.bottom - spot[1]
+    }
+
+    private fun updateKeyboard() {
+        val settled = if (isAttachedToWindow) keyboardHeightPx() else 0
+        val shrink = windowShrinkPx()
+        val moving = movingKeyboard
+        var raised = 0
+        if (isLaidOut) {
+            val bottom = placeBottom()
+            placeSeen = bottom
+            if (settled == 0 && moving == null) place.rests(bottom)
+            else raised = place.by(bottom, maxOf(settled, moving ?: 0), keyboardTopPx())
+        }
+        raisedPx = raised
         val lift = if (!keyboardAware || !isAttachedToWindow) 0
-        else KeyboardLift.liftFor(keyboardHeightPx(from).toDouble(), windowShrinkPx().toDouble())
+        else KeyboardLift.liftFor((moving ?: settled).toDouble(), maxOf(shrink, raised).toDouble())
         if (lift != imeLiftPx) {
             imeLiftPx = lift
             applyTranslation()
-            // The chat's messages give up height while the keyboard is up.
+        }
+        // The chat's messages give up height while the keyboard is up.
+        if (keyboardUp != settled > 0) {
+            keyboardUp = settled > 0
             if (chatShown) refresh()
         }
     }
@@ -1070,11 +1301,30 @@ class GraineAgentBarView @JvmOverloads constructor(
     /** Android 11+: follow the keyboard frame by frame, instead of jumping after it lands. */
     @android.annotation.TargetApi(30)
     private inner class ImeAnimation : WindowInsetsAnimation.Callback(WindowInsetsAnimation.Callback.DISPATCH_MODE_CONTINUE_ON_SUBTREE) {
+        private val WindowInsetsAnimation.isKeyboard get() = typeMask and WindowInsets.Type.ime() != 0
+
+        // From here on the platform reports the end of the way; the keyboard is still where it was.
+        override fun onPrepare(animation: WindowInsetsAnimation) {
+            if (animation.isKeyboard && movingKeyboard == null) movingKeyboard = keyboardHeightPx()
+        }
+        override fun onStart(animation: WindowInsetsAnimation, bounds: WindowInsetsAnimation.Bounds): WindowInsetsAnimation.Bounds {
+            if (animation.isKeyboard) keyboardMoves = true
+            return bounds
+        }
         override fun onProgress(insets: WindowInsets, running: MutableList<WindowInsetsAnimation>): WindowInsets {
-            if (running.any { it.typeMask and WindowInsets.Type.ime() != 0 }) updateKeyboard(insets)
+            if (running.any { it.isKeyboard }) {
+                movingKeyboard = keyboardHeightPx(insets)
+                updateKeyboard()
+            }
             return insets
         }
-        override fun onEnd(animation: WindowInsetsAnimation) { updateKeyboard() }
+        override fun onEnd(animation: WindowInsetsAnimation) {
+            if (animation.isKeyboard) {
+                movingKeyboard = null
+                keyboardMoves = false
+            }
+            updateKeyboard()
+        }
     }
 
 }

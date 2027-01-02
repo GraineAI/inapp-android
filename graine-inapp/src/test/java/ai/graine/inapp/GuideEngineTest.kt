@@ -15,7 +15,8 @@ import org.junit.Test
  * faked. A refusal moves nothing; the veto is asked after the dashboard and the
  * mark allowed it, and only `true` lets it go, within two seconds; the person's
  * own touch stops an act before it happens; several steps keep to their time
- * and stop where the person takes over.
+ * and stop where the person takes over; and after a tap the screen is read
+ * back and goes to the agent before the answer.
  */
 class GuideEngineTest {
     /** A clock the test moves: what is scheduled runs as time passes, in order. */
@@ -51,7 +52,9 @@ class GuideEngineTest {
         var switched: Boolean? = null
         var chose: String? = null
         override fun target(): AppTarget? = t
-        override fun tap() { taps++ }
+        /** What the app does when it is tapped. */
+        var tapping: () -> Unit = {}
+        override fun tap() { taps++; tapping() }
         /** An app that shows the text or a choice in its own time, or not at all; null: at once. */
         var typing: ((String) -> Unit)? = null
         var choosing: ((Any) -> Unit)? = null
@@ -84,6 +87,8 @@ class GuideEngineTest {
         var pressMs = 280L
         var cancels = 0
         var rests = 0
+        /** How long each thing shown was asked to stay, in order. */
+        val stayed = ArrayList<GuideShows>()
         private val live = ArrayList<() -> Unit>()
 
         override fun show(piece: GuidePiece, doing: String?, then: (GuideOutcome) -> Unit) {
@@ -104,7 +109,8 @@ class GuideEngineTest {
             }
             tick()
         }
-        override fun highlight(piece: GuidePiece, note: String, then: (GuideOutcome) -> Unit) {
+        override fun highlight(piece: GuidePiece, note: String, shows: GuideShows, then: (GuideOutcome) -> Unit) {
+            stayed.add(shows)
             calls.add("highlight e${piece.id}" + if (note.isEmpty()) "" else " “$note”")
             live.add(clock.schedule(0) { then(GuideOutcome.DONE) })
         }
@@ -112,7 +118,7 @@ class GuideEngineTest {
             calls.add("into view e${piece.id}")
             live.add(clock.schedule(100) { then(GuideOutcome.DONE) })
         }
-        override fun rest() { rests++ }
+        override fun rest(shows: GuideShows) { rests++; stayed.add(shows) }
         override fun cancel() {
             cancels++
             live.forEach { it() }
@@ -137,7 +143,23 @@ class GuideEngineTest {
         override fun pieces(): List<GuidePiece> = marks
         override fun lastId(): Int = last
         override fun screen(): GuideRect = view
-        override fun screenName(): String? = name
+        var title: String? = null
+        /** Another screen is on its way in. */
+        var coming = false
+        var typedChat = false
+        /** What went to the agent, in order: a screen it hadn't been sent, and each answer. */
+        val sent = ArrayList<String>()
+        private var sentAs: String? = null
+        override fun screenNow(): AppScreenName? = name?.let { AppScreenName(it, title) }
+        override fun sees(): String = "$name $title ${marks.map { it.target() }}"
+        override fun arriving(): Boolean = coming
+        override fun sendScreen() {
+            val now = sees()
+            if (now == sentAs) return
+            sentAs = now
+            sent.add("the screen $name")
+        }
+        override fun typed(): Boolean = typedChat
         override fun scrolled(): Double? = null
         override fun reducedMotion(): Boolean = reduced
         override fun veto(): GuideVeto? = vetoWith
@@ -181,13 +203,16 @@ class GuideEngineTest {
         card = host.add(AppTarget(5, "Card number", "textbox", frame = GuideRect(20.0, 320.0, 350.0, 44.0), type = true, protected = true))
         settings = host.add(AppTarget(6, "Settings", "link", frame = GuideRect(20.0, 800.0, 100.0, 30.0), tap = true, route = "/settings"))
         summary = host.add(AppTarget(7, "Order summary", "region", frame = GuideRect(20.0, 40.0, 350.0, 120.0), readable = true, text = "2 items"))
+        // The conversation is on: the agent has this screen.
+        host.sendScreen()
+        host.sent.clear()
     }
 
     private fun run(name: String, vararg args: Pair<String, Any?>): MutableList<AppAnswer> {
         val got = ArrayList<AppAnswer>()
         val o = JSONObject()
         args.forEach { (k, v) -> o.put(k, v ?: JSONObject.NULL) }
-        engine.run(name, o) { got.add(it) }
+        engine.run(name, o) { got.add(it); host.sent.add(it.message) }
         return got
     }
 
@@ -310,6 +335,9 @@ class GuideEngineTest {
         clock.advance(599)
         assertEquals(0, go.taps)
         clock.advance(1 + 280)
+        assertEquals(1, go.taps)
+        assertTrue("the screen is read back first", got.isEmpty())
+        clock.advance(AppGuide.SCREEN_STILL_MS)
         val a = only(got)
         assertEquals("ok", a.status)
         assertEquals(mapOf("ref" to "e2", "name" to "Continue"), a.data)
@@ -718,7 +746,9 @@ class GuideEngineTest {
         assertEquals("This app doesn't let the guide open screens.", only(run("page_navigate", "to" to "/orders")).message)
         val opened = ArrayList<String>()
         host.routeWith = { to -> opened.add(to); to == "/settings" }
-        assertEquals("Opened “/settings”.", only(run("page_navigate", "to" to "Settings")).message)
+        val settings = run("page_navigate", "to" to "Settings")
+        clock.advance(AppGuide.SCREEN_STILL_MS)
+        assertEquals("Opened “/settings”.", only(settings).message)
         assertEquals("“Profile” isn't a screen the app opens.", only(run("page_navigate", "to" to "  Profile ")).message)
         assertEquals(listOf("/settings", "Profile"), opened)
         host.routeWith = { throw IllegalStateException("no") }
@@ -730,6 +760,156 @@ class GuideEngineTest {
         host.routeWith = { true }
         host.vetoWith = GuideVeto.Now { a -> a.arguments["to"] != "/orders" }
         assertEquals(mapOf("to" to "/orders", "reason" to "vetoed"), only(run("page_navigate", "to" to "/orders")).data)
+    }
+
+    // ── the screen, read back ──────────────────────────────────────────────
+
+    /** From the request to the tap itself: the ring's way, and the press. */
+    private val toTheTap = 600L + 280L
+
+    /** The tap opens another screen: the one in front goes to the back, and the next comes up [ms] after the tap. */
+    private fun opens(p: Piece, ms: Long, screen: String, called: String?) {
+        p.tapping = {
+            clock.schedule(30) { host.coming = true }
+            clock.schedule(ms) {
+                host.coming = false
+                host.name = screen
+                host.title = called
+                host.marks.clear()
+                host.add(AppTarget(20, "Pay now", "button", frame = GuideRect(20.0, 700.0, 350.0, 50.0), tap = true))
+            }
+        }
+    }
+
+    @Test fun aTapThatOpensAScreenIsAnsweredOnceThatIsThere() {
+        opens(go, 400, "payment", "Pay ₹499")
+        val got = run("page_click", "ref" to "e2")
+        // The next screen is seen at the first look after it came up, and has to rest from there.
+        clock.advance(toTheTap + 400 + AppGuide.SCREEN_STILL_MS - 1)
+        assertTrue("not before it is there, and at rest", got.isEmpty())
+        clock.advance(AppGuide.SCREEN_LOOK_MS)
+        val a = only(got)
+        assertEquals("ok", a.status)
+        assertEquals("Tapped “Continue”. The screen is now “Pay ₹499”.", a.message)
+        assertEquals(mapOf("ref" to "e2", "name" to "Continue", "screen" to "payment"), a.data)
+        assertEquals("the agent has the screen before the answer", listOf("the screen payment", a.message), host.sent)
+    }
+
+    @Test fun aTapThatChangesNothingIsAnsweredAMomentLaterAndNamesNoScreen() {
+        val got = run("page_click", "ref" to "e2")
+        clock.advance(toTheTap + AppGuide.SCREEN_STILL_MS - 1)
+        assertTrue(got.isEmpty())
+        clock.advance(1)
+        assertEquals("Tapped “Continue”.", only(got).message)
+        assertEquals("nothing new to send", listOf("Tapped “Continue”."), host.sent)
+    }
+
+    @Test fun whatATapChangedOnItsOwnScreenIsSentBeforeTheAnswer() {
+        go.tapping = { clock.schedule(60) { offers.t = offers.t!!.copy(on = true) } }
+        val got = run("page_click", "ref" to "e2")
+        clock.advance(toTheTap + 5_000)
+        assertEquals("Tapped “Continue”.", only(got).message)
+        assertEquals(listOf("the screen Checkout", "Tapped “Continue”."), host.sent)
+    }
+
+    @Test fun aScreenThatNeverRestsIsAnsweredWithinASecond() {
+        var n = 0
+        fun tick() { summary.t = summary.t!!.copy(text = "${n++} seconds"); clock.schedule(50) { tick() } }
+        go.tapping = { tick() }
+        val got = run("page_click", "ref" to "e2")
+        clock.advance(toTheTap + AppGuide.SCREEN_MOST_MS - 1)
+        assertTrue(got.isEmpty())
+        clock.advance(1)
+        assertEquals("Tapped “Continue”.", only(got).message)
+        // So is one that is still on its way in: a phone that left the app for another.
+        go.tapping = { host.coming = true }
+        val away = run("page_click", "ref" to "e2")
+        clock.advance(toTheTap + AppGuide.SCREEN_MOST_MS)
+        assertEquals("ok", only(away).status)
+    }
+
+    @Test fun anAppThatReportsNoScreenHasItsMarksReadBack() {
+        host.name = null
+        host.sendScreen()
+        host.sent.clear()
+        go.tapping = { clock.schedule(60) { offers.t = offers.t!!.copy(on = true) } }
+        val got = run("page_click", "ref" to "e2")
+        clock.advance(toTheTap + 60)
+        assertTrue(got.isEmpty())
+        clock.advance(1_000)
+        assertEquals("no name to give", "Tapped “Continue”.", only(got).message)
+        assertEquals(mapOf("ref" to "e2", "name" to "Continue"), got[0].data)
+        assertEquals("what it changed is there first", listOf("the screen null", "Tapped “Continue”."), host.sent)
+    }
+
+    @Test fun nothingIsReadBackAfterAnythingButATapOrAnOpenedScreen() {
+        val point = run("page_point", "ref" to "e1")
+        clock.advance(600)
+        assertEquals("Pointing at “Your name”.", only(point).message)
+        val refused = run("page_click", "ref" to "e3")
+        assertEquals("not a tap that ran", "refused", only(refused).status)
+    }
+
+    @Test fun theScreenThePersonMovedOnToIsNamedByAnyAnswer() {
+        val got = run("page_point", "ref" to "e2")
+        clock.advance(300)
+        host.name = "help"
+        clock.advance(300)
+        assertEquals("Pointing at “Continue”. The screen is now “help”.", only(got).message)
+        host.title = "Help centre"
+        val refused = run("page_click", "ref" to "e99")
+        assertEquals("one that was there when it was asked isn't news", "There is no “e99” on this screen.", only(refused).message)
+        assertEquals(listOf("the screen help", got[0].message, "the screen help", refused[0].message), host.sent)
+    }
+
+    @Test fun theNextActionWaitsForTheScreen() {
+        opens(go, 400, "payment", null)
+        val first = run("page_click", "ref" to "e2")
+        val second = run("page_point", "ref" to "Pay now")
+        clock.advance(10_000)
+        assertEquals("Tapped “Continue”. The screen is now “payment”.", only(first).message)
+        // It was asked from the screen before, and finds the element on this one.
+        assertEquals("Pointing at “Pay now”. The screen is now “payment”.", only(second).message)
+    }
+
+    @Test fun severalStepsReadTheScreenBackOnce() {
+        opens(go, 300, "payment", "Payment")
+        val got = steps(step("fill", "ref" to "e1", "value" to "Riya"), step("click", "ref" to "e2"))
+        clock.advance(10_000)
+        val a = only(got)
+        assertEquals("Did all 2 steps. Typed into “Your name”. Tapped “Continue”. The screen is now “Payment”.", a.message)
+        assertEquals(listOf("the screen payment", a.message), host.sent)
+    }
+
+    @Test fun goingOffWhileTheScreenIsReadBackAnswersWhatWasDone() {
+        opens(go, 100, "payment", "Payment")
+        val got = run("page_click", "ref" to "e2")
+        clock.advance(toTheTap + 110)
+        assertTrue(got.isEmpty())
+        engine.stop()
+        assertEquals("Tapped “Continue”. The screen is now “Payment”.", only(got).message)
+        clock.advance(10_000)
+        assertEquals(1, got.size)
+    }
+
+    // ── what stays to be read beside a typed answer ────────────────────────
+
+    @Test fun inATypedConversationWhatWasShownStays() {
+        host.typedChat = true
+        run("page_point", "ref" to "e2"); clock.advance(5_000)
+        run("page_highlight", "ref" to "e2", "note" to "Free above ₹999"); clock.advance(5_000)
+        run("page_read", "ref" to "e7"); clock.advance(5_000)
+        run("page_click", "ref" to "e2"); clock.advance(5_000)
+        run("page_fill", "ref" to "e1", "value" to "Riya"); clock.advance(5_000)
+        run("page_select", "ref" to "e4", "option" to "on"); clock.advance(5_000)
+        assertEquals(listOf(GuideMotion.STAY_MS, GuideMotion.STAY_MS, 0L, 0L, 0L, 0L), buddy.stayed.map { it.stayMs })
+        assertEquals("each its own time first", listOf(1_600L, AppGuide.highlightMs("Free above ₹999"), 1_600L, 1_600L, 1_600L, 1_600L), buddy.stayed.map { it.ms })
+        // On a call the agent's voice goes with it: nothing stays.
+        host.typedChat = false
+        buddy.stayed.clear()
+        run("page_point", "ref" to "e2"); clock.advance(5_000)
+        run("page_highlight", "ref" to "e2"); clock.advance(5_000)
+        assertEquals(listOf(0L, 0L), buddy.stayed.map { it.stayMs })
     }
 
     // ── one at a time, and the guide going off ─────────────────────────────
@@ -862,7 +1042,59 @@ class GuideEngineTest {
         assertTrue(buddy.calls.isEmpty())
     }
 
+    // ── another of the app's screens on its way in (§10.5) ─────────────────
+
+    @Test fun aScreenIsOnItsWayInUntilItsWindowHasTheFocus() {
+        val coming = ScreenComing()
+        assertFalse("nothing opened", coming.look(0, focused = true))
+        assertFalse("nor did anything because another window has the focus", coming.look(0, focused = false))
+        // A tap opens a screen: the one before goes to the back, this one comes up, is laid out, then gets the focus.
+        coming.left()
+        assertTrue("none is up", coming.look(40, focused = false))
+        assertTrue("the focus the last one had says nothing", coming.look(80, focused = true))
+        coming.came(100)
+        assertTrue("up, and not yet to be seen", coming.look(120, focused = false))
+        assertFalse("there", coming.look(200, focused = true))
+        assertFalse("and a dialog it opens later is no screen on its way", coming.look(240, focused = false))
+        // One that never gets the focus is waited for a second, once.
+        coming.left(); coming.came(1_000)
+        assertTrue(coming.look(1_999, focused = false))
+        assertFalse(coming.look(2_000, focused = false))
+        assertFalse(coming.look(2_040, focused = false))
+        // The SDK's own chat or call screen over the app: the marks under it count as they are.
+        coming.left(); coming.cameOverTheApp()
+        assertFalse(coming.look(3_000, focused = false))
+    }
+
     // ── the chat steps aside (§10.4) ───────────────────────────────────────
+
+    /** A sheet or a chat screen the guide folds: no window has the focus until the app's has it back, and its screen is there all along. */
+    @Test fun theScreenUnderOurOwnChatCountsUntilTheFocusIsBackOnTheApp() {
+        val chat = ChatOver()
+        val no = { false }
+        val yes = { true }
+        assertFalse("never there", chat.look(0, over = false, focused = no))
+        assertTrue("under the chat", chat.look(100, over = true, focused = no))
+        assertTrue("it left just now", chat.look(110, over = false, focused = no))
+        assertTrue(chat.look(400, over = false, focused = no))
+        assertFalse("the app's own window has the focus, and says so itself", chat.look(420, over = false, focused = yes))
+        assertFalse("from then on a window without it is behind another", chat.look(430, over = false, focused = no))
+        // A slow phone gives the focus back late, or it went to somebody else's window: three seconds, no more.
+        assertTrue(chat.look(1_000, over = true, focused = no))
+        assertTrue(chat.look(3_999, over = false, focused = no))
+        assertFalse(chat.look(4_000, over = false, focused = no))
+        assertFalse(chat.look(4_010, over = false, focused = no))
+        // The app had the focus back, and the tap opened a dialog of its own at once: what is under that is behind it.
+        assertTrue(chat.look(5_000, over = true, focused = no))
+        chat.focusIsBack()
+        assertFalse(chat.look(5_100, over = false, focused = no))
+    }
+
+    /** The width at which the website's own panel covers the page (§7.1). */
+    @Test fun aWindowNarrowerThan640IsAPhones() {
+        for (w in listOf(320f, 411f, 600f, 639.9f)) assertTrue("$w", GuideAside.onPhone(w))
+        for (w in listOf(640f, 800f, 1_280f)) assertFalse("$w", GuideAside.onPhone(w))
+    }
 
     @Test fun theChatStepsAsideForWhatShowsAndNeverForReading() {
         // Reading shows the person nothing: whatever covers the screen stays.

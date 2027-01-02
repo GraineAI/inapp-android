@@ -78,6 +78,48 @@ class PlacementEdgeTest {
     }
 }
 
+/** A bar in an app that moves its own screen above the keyboard is not lifted a second time. A screen 2400 high, the bar's place at 2337. */
+class PlaceRiseTest {
+    private val keyboard = 822
+    private val top = 1515
+    private fun lift(place: PlaceRise, bottom: Int, shrink: Int = 0) =
+        KeyboardLift.liftFor(keyboard.toDouble(), maxOf(shrink, place.by(bottom, keyboard, top)).toDouble())
+
+    @Test fun aScreenThatStaysWhereItWasIsTheBarsToRise() {
+        val place = PlaceRise().apply { rests(2337) }
+        assertEquals(keyboard, lift(place, 2337))
+    }
+
+    @Test fun aScreenThatMovedUpHasDoneIt() {
+        val place = PlaceRise().apply { rests(2337) }
+        assertEquals(0, lift(place, 1515))
+        // On its way there, only what is still missing.
+        assertEquals(422, lift(place, 1937))
+        // And when the window shrank, the place moved with it: counted once.
+        assertEquals(0, lift(place, 1515, shrink = keyboard))
+    }
+
+    @Test fun aTabBarThatLeavesForTheKeyboardDoesNotCountAgainstIt() {
+        val place = PlaceRise().apply { rests(2117) }
+        assertEquals(keyboard, lift(place, 2337))
+    }
+
+    @Test fun firstSeenWithTheKeyboardUp() {
+        assertEquals("clear of it: the app made the room", 0, lift(PlaceRise(), 1515))
+        assertEquals("behind it", keyboard, lift(PlaceRise(), 2337))
+    }
+
+    @Test fun aRoundedPixelIsNotAMove() {
+        val place = PlaceRise().apply { rests(2337) }
+        assertEquals(keyboard, lift(place, 2336))
+    }
+
+    @Test fun turnedWithTheKeyboardUpItIsMeasuredAgain() {
+        val place = PlaceRise().apply { rests(2337); forget() }
+        assertEquals(0, lift(place, 1000))
+    }
+}
+
 class WidgetAdoptTest {
     @Test fun aFrameIsAdoptedAsTheReactNativeSdkAdoptsIt() {
         val w = GraineWidget.adopt(cars(""",
